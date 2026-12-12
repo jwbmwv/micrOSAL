@@ -61,7 +61,7 @@ COMMON_FLAGS=(
 
 "$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -c "$TMP_DIR/queue_link.cpp" \
     -o "$TMP_DIR/queue_m4.o"
-"$ARM_CXX" "$TMP_DIR/queue_m4.o" --specs=nosys.specs -o "$TMP_DIR/queue_m4.elf" \
+"$ARM_CXX" -mcpu=cortex-m4 -mthumb "$TMP_DIR/queue_m4.o" --specs=nosys.specs -o "$TMP_DIR/queue_m4.elf" \
     >"$TMP_DIR/m4.log" 2>&1 || {
     cat "$TMP_DIR/m4.log" >&2
     echo "ERROR: baseline Cortex-M4 queue link unexpectedly failed." >&2
