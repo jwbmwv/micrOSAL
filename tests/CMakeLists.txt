@@ -140,6 +140,8 @@ if(OSAL_BACKEND STREQUAL "LINUX" OR OSAL_BACKEND STREQUAL "POSIX")
         add_test(NAME test_abi_guard_mismatches
             COMMAND ${CMAKE_COMMAND}
                 "-DCXX=${CMAKE_CXX_COMPILER}"
+                "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
+                "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
                 "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include"
                 "-DLIBRARY=$<TARGET_FILE:microsal>"
                 "-DTICK_WIDTH=${OSAL_TICK_WIDTH}"

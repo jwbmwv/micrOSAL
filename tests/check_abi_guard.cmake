@@ -4,6 +4,10 @@ if(NOT DEFINED CXX OR NOT DEFINED INCLUDE_DIR OR NOT DEFINED LIBRARY OR NOT DEFI
     message(FATAL_ERROR "ABI guard test is missing required configuration.")
 endif()
 
+# Probes must use the library's compile/link flags (for example sanitizer runtimes).
+separate_arguments(probe_cxx_flags UNIX_COMMAND "${CXX_FLAGS}")
+separate_arguments(probe_linker_flags UNIX_COMMAND "${LINKER_FLAGS}")
+
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/abi_guard")
 set(source "${CMAKE_CURRENT_LIST_DIR}/abi_guard_probe.cpp")
 set(output_dir "${CMAKE_CURRENT_BINARY_DIR}/abi_guard")
@@ -49,7 +53,7 @@ endif()
 
 function(compile_probe label)
     execute_process(
-        COMMAND "${CXX}" -std=c++20 -ffunction-sections -fdata-sections "-I${INCLUDE_DIR}"
+        COMMAND "${CXX}" ${probe_cxx_flags} -std=c++20 -ffunction-sections -fdata-sections "-I${INCLUDE_DIR}"
                 ${base_definitions} ${ARGN} -c "${source}" -o "${output_dir}/${label}.o"
         RESULT_VARIABLE result
         OUTPUT_VARIABLE stdout
@@ -62,7 +66,7 @@ endfunction()
 
 function(link_probe label result_var output_var)
     execute_process(
-        COMMAND "${CXX}" ${ARGN} "${LIBRARY}" -Wl,--gc-sections -pthread -o "${output_dir}/${label}"
+        COMMAND "${CXX}" ${probe_linker_flags} ${ARGN} "${LIBRARY}" -Wl,--gc-sections -pthread -o "${output_dir}/${label}"
         RESULT_VARIABLE result
         OUTPUT_VARIABLE stdout
         ERROR_VARIABLE stderr
