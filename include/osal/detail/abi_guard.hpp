@@ -49,23 +49,29 @@ void abi_guard() noexcept;
 #define OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE __attribute__((used, retain))
 #endif
 
+/// @brief Calls an ABI guard during static initialization where `retain` is unavailable.
+/// @tparam Guard  Guard instantiation required by the including translation unit.
+/// @details The guard is part of the type, so differently configured translation
+///          units never share a constructor symbol.
+template<void (*Guard)() noexcept>
+struct abi_guard_startup_reference
+{
+    abi_guard_startup_reference() noexcept { Guard(); }
+};
+
+// Guard references have internal linkage so every translation unit keeps its own.
+// An inline variable has one COMDAT identity for all configurations, so the linker
+// could keep a matching copy and discard a mismatched one.
 #if defined(OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE)
-inline auto* const abi_guard_reference OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE =
+static auto* const abi_guard_reference OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE =
     &abi_guard<active_backend, abi_tick_width, abi_native_tick_width, abi_diagnostics_mode, diagnostics_enabled,
                MICRO_OSAL_VERSION_MAJOR, MICRO_OSAL_VERSION_MINOR>;
 #else
-struct abi_guard_startup_reference
-{
-    abi_guard_startup_reference() noexcept
-    {
-        abi_guard<active_backend, abi_tick_width, abi_native_tick_width, abi_diagnostics_mode, diagnostics_enabled,
-                  MICRO_OSAL_VERSION_MAJOR, MICRO_OSAL_VERSION_MINOR>();
-    }
-};
-inline abi_guard_startup_reference abi_guard_reference{};
+static const abi_guard_startup_reference<
+    &abi_guard<active_backend, abi_tick_width, abi_native_tick_width, abi_diagnostics_mode, diagnostics_enabled,
+               MICRO_OSAL_VERSION_MAJOR, MICRO_OSAL_VERSION_MINOR>>
+    abi_guard_reference{};
 #endif
-
-#undef OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE
 
 }  // namespace detail
 

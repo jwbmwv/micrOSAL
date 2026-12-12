@@ -58,6 +58,7 @@
 
 #include "backends.hpp"
 #include "clock.hpp"
+#include "detail/abi_guard.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstddef>
@@ -82,26 +83,13 @@ namespace osal::detail
 template<typename LengthType>
 void message_buffer_abi_guard() noexcept;
 
-#if defined(__has_attribute) && !defined(__arm__) && !defined(__thumb__)
-#if __has_attribute(retain)
-inline auto* const message_buffer_abi_guard_reference __attribute__((used, retain)) =
+// Internal linkage for the same reason as detail::abi_guard_reference.
+#if defined(OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE)
+static auto* const message_buffer_abi_guard_reference OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE =
     &message_buffer_abi_guard<osal_mb_length_t>;
 #else
-struct message_buffer_abi_guard_startup_reference
-{
-    message_buffer_abi_guard_startup_reference() noexcept { message_buffer_abi_guard<osal_mb_length_t>(); }
-};
-inline message_buffer_abi_guard_startup_reference message_buffer_abi_guard_reference{};
-#endif
-#elif defined(__GNUC__) && (__GNUC__ >= 11) && !defined(__arm__) && !defined(__thumb__)
-inline auto* const message_buffer_abi_guard_reference __attribute__((used, retain)) =
-    &message_buffer_abi_guard<osal_mb_length_t>;
-#else
-struct message_buffer_abi_guard_startup_reference
-{
-    message_buffer_abi_guard_startup_reference() noexcept { message_buffer_abi_guard<osal_mb_length_t>(); }
-};
-inline message_buffer_abi_guard_startup_reference message_buffer_abi_guard_reference{};
+static const abi_guard_startup_reference<&message_buffer_abi_guard<osal_mb_length_t>>
+    message_buffer_abi_guard_reference{};
 #endif
 
 }  // namespace osal::detail
