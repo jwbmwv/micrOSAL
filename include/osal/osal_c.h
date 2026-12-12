@@ -735,7 +735,8 @@ typedef uint32_t osal_tick_t;
      * @brief Reads the process-wide diagnostic counters for one resource category.
      * @param[in]  resource  Resource category; must name a defined diagnostic resource.
      * @param[out] snapshot  Receives the sampled counters and gauges; must not be null.
-     * @return @c OSAL_OK on success, or a canonical invalid-argument error for an invalid resource or null output.
+     * @return @c OSAL_OK on success, @c OSAL_NOT_SUPPORTED when diagnostics are disabled, or
+     *         @c OSAL_INVALID_ARGUMENT for an invalid resource or null output.
      */
     osal_result_t osal_c_diagnostics_read(osal_diagnostic_resource resource, osal_diagnostic_snapshot* snapshot);
 

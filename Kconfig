@@ -46,6 +46,24 @@ config MICRO_OSAL_STRICT_TICK_INFERENCE
 	  Intended for CI/release builds where ambiguous tick-width inference
 	  should be treated as an error rather than a warning.
 
+choice MICRO_OSAL_DIAGNOSTICS_MODE
+	prompt "Diagnostics counter mode"
+	default MICRO_OSAL_DIAGNOSTICS_AUTO
+	help
+	  Select whether OSAL records resource and operation diagnostics.
+	  Automatic mode enables counters only when uint32 atomics are lock-free.
+
+config MICRO_OSAL_DIAGNOSTICS_AUTO
+	bool "Automatic (lock-free atomics only)"
+
+config MICRO_OSAL_DIAGNOSTICS_ON
+	bool "Enabled (require lock-free atomics)"
+
+config MICRO_OSAL_DIAGNOSTICS_OFF
+	bool "Disabled"
+
+endchoice
+
 config MICRO_OSAL_WAIT_SET_MAX_ENTRIES
 	int "Maximum number of entries in a wait_set"
 	default 16

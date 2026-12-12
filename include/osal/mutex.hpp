@@ -266,11 +266,14 @@ public:
             timeout.count() == 0
                 ? osal_mutex_try_lock(&handle_)
                 : osal_mutex_lock(&handle_, timeout.count() < 0 ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout));
-        auto& counters = diagnostics(diagnostic_resource::mutex);
-        counters.attempt(status);
-        if (status == error_code::timeout || status == error_code::would_block)
+        if constexpr (diagnostics_enabled)
         {
-            counters.contended();
+            auto& counters = diagnostics(diagnostic_resource::mutex);
+            counters.attempt(status);
+            if (status == error_code::timeout || status == error_code::would_block)
+            {
+                counters.contended();
+            }
         }
         return status;
     }

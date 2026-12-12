@@ -279,6 +279,26 @@ TEST_CASE("owned receive reserves subscriber while waiting")
 
 TEST_CASE("owned pool and topic expose unified operation diagnostics")
 {
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        const auto is_zero = [](const osal::diagnostic_snapshot& s) noexcept
+        {
+            return s.capacity == 0U && s.in_use == 0U && s.high_water == 0U && s.attempts == 0U && s.successes == 0U &&
+                   s.failures == 0U && s.contention == 0U && s.drops == 0U && s.backlog == 0U;
+        };
+        owned_topic::pool_type pool;
+        owned_topic            signal{pool};
+        osal::subscriber_id    id{};
+        REQUIRE(signal.subscribe(id));
+        auto loan = pool.try_loan();
+        REQUIRE(loan);
+        REQUIRE(signal.publish_zero_copy(std::move(loan)));
+        CHECK(pool.snapshot().current == 1U);
+        CHECK(is_zero(pool.diagnostics()));
+        CHECK(is_zero(signal.diagnostics()));
+        REQUIRE(signal.unsubscribe(id));
+        return;
+    }
     owned_topic::pool_type pool;
     auto                   first  = pool.try_loan();
     auto                   second = pool.try_loan();

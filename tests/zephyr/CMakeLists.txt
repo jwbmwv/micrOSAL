@@ -22,14 +22,8 @@ target_sources(app PRIVATE
     src/portable_features.cpp
 )
 
-# MicrOSAL public headers
-target_include_directories(app PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-)
-
-# The module library gets OSAL_BACKEND_ZEPHYR via zephyr_library_compile_definitions(),
-# but the app target needs it too so the public headers resolve active_traits.
-target_compile_definitions(app PRIVATE OSAL_BACKEND_ZEPHYR)
+# The MicrOSAL module exports its include directory and Kconfig-derived
+# definitions to the app, so none are repeated here.
 
 # Zephyr selects the C++ dialect from Kconfig via cpp20.conf; only keep the
 # embedded-facing ABI constraints here.

@@ -76,18 +76,32 @@ void verify_owned_loans(Check check)
     auto exhausted = pool.try_loan();
     check(static_cast<bool>(spare) && !exhausted, "pool capacity is enforced");
     const auto occupied = pool.diagnostics();
-    check(occupied.capacity == 2U && occupied.in_use == 2U && occupied.high_water == 2U,
-          "pool diagnostics record actual occupancy and high-water mark");
-    check(occupied.failures == 1U, "pool diagnostics record exhaustion");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(occupied.capacity == 2U && occupied.in_use == 2U && occupied.high_water == 2U,
+              "pool diagnostics record actual occupancy and high-water mark");
+        check(occupied.failures == 1U, "pool diagnostics record exhaustion");
+    }
+    else
+    {
+        check(occupied.capacity == 0U && occupied.in_use == 0U && occupied.high_water == 0U && occupied.failures == 0U,
+              "disabled pool diagnostics return a zero snapshot");
+    }
     spare.release();
 
     check(topic.unsubscribe(first_id), "first unsubscribe");
     check(topic.unsubscribe(second_id), "second unsubscribe");
     check(first->value == 42 && second->value == 42, "read loans survive unsubscribe");
     first.release();
-    check(pool.diagnostics().in_use == 1U, "last subscriber retains payload");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(pool.diagnostics().in_use == 1U, "last subscriber retains payload");
+    }
     second.release();
-    check(pool.diagnostics().in_use == 0U, "last release returns pool slot");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(pool.diagnostics().in_use == 0U, "last release returns pool slot");
+    }
 }
 
 template<typename Check>
@@ -301,19 +315,28 @@ void verify_policy_and_diagnostics(Check check)
     {
         return;
     }
-    check(osal::diagnostics(osal::diagnostic_resource::queue).snapshot().in_use == before.in_use + 1U,
-          "global diagnostics count owning queue handle");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(osal::diagnostics(osal::diagnostic_resource::queue).snapshot().in_use == before.in_use + 1U,
+              "global diagnostics count owning queue handle");
+    }
     check(queue.send(42).ok(), "first checked queue send succeeds");
     check(!queue.try_send(43), "full queue rejects nonblocking send");
     const auto statistics = queue.statistics();
-    check(statistics.capacity == 1U && statistics.high_water == 1U && statistics.failures == 1U,
-          "instance diagnostics measure capacity, high-water and failed send");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(statistics.capacity == 1U && statistics.high_water == 1U && statistics.failures == 1U,
+              "instance diagnostics measure capacity, high-water and failed send");
+    }
     int value{};
     check(queue.receive_for(value, osal::milliseconds{0}) && value == 42,
           "queue data remains intact after failed send");
     check(queue.close().ok() && queue.close().ok(), "queue close is checked and idempotent");
-    check(osal::diagnostics(osal::diagnostic_resource::queue).snapshot().in_use == before.in_use,
-          "global diagnostics return to baseline after close");
+    if constexpr (osal::diagnostics_enabled)
+    {
+        check(osal::diagnostics(osal::diagnostic_resource::queue).snapshot().in_use == before.in_use,
+              "global diagnostics return to baseline after close");
+    }
 }
 
 }  // namespace osal_test

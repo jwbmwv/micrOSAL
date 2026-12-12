@@ -38,25 +38,45 @@ TEST_CASE("diagnostics: independent counters track resource and operation observ
     counters.dropped();
     counters.set_backlog(3U);
     const auto snapshot = counters.snapshot();
-    CHECK(snapshot.capacity == 2U);
-    CHECK(snapshot.in_use == 1U);
-    CHECK(snapshot.high_water == 3U);
-    CHECK(snapshot.attempts == 2U);
-    CHECK(snapshot.successes == 1U);
-    CHECK(snapshot.failures == 1U);
-    CHECK(snapshot.contention == 1U);
-    CHECK(snapshot.drops == 1U);
-    CHECK(snapshot.backlog == 3U);
+    if constexpr (osal::diagnostics_enabled)
+    {
+        CHECK(snapshot.capacity == 2U);
+        CHECK(snapshot.in_use == 1U);
+        CHECK(snapshot.high_water == 3U);
+        CHECK(snapshot.attempts == 2U);
+        CHECK(snapshot.successes == 1U);
+        CHECK(snapshot.failures == 1U);
+        CHECK(snapshot.contention == 1U);
+        CHECK(snapshot.drops == 1U);
+        CHECK(snapshot.backlog == 3U);
+    }
+    else
+    {
+        CHECK(snapshot.capacity == 0U);
+        CHECK(snapshot.in_use == 0U);
+        CHECK(snapshot.high_water == 0U);
+        CHECK(snapshot.attempts == 0U);
+        CHECK(snapshot.successes == 0U);
+        CHECK(snapshot.failures == 0U);
+        CHECK(snapshot.contention == 0U);
+        CHECK(snapshot.drops == 0U);
+        CHECK(snapshot.backlog == 0U);
+    }
     counters.release();
     counters.release();
     CHECK(counters.snapshot().in_use == 0U);
-    CHECK(counters.snapshot().high_water == 3U);
+    CHECK(counters.snapshot().high_water == (osal::diagnostics_enabled ? 3U : 0U));
 }
 
 TEST_CASE("diagnostics: live resources and high water follow initialization and close")
 {
     auto&      counters = osal::diagnostics(osal::diagnostic_resource::semaphore);
     const auto before   = counters.snapshot();
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        CHECK(before.in_use == 0U);
+        return;
+    }
     {
         osal::semaphore first{osal::semaphore_type::binary, 0U};
         osal::semaphore second{osal::semaphore_type::binary, 0U};
@@ -79,8 +99,19 @@ TEST_CASE("diagnostics: live resources and high water follow initialization and 
 
 TEST_CASE("diagnostics: queue failures, drops, and backlog are observed without ISR instrumentation")
 {
-    auto&               counters = osal::diagnostics(osal::diagnostic_resource::queue);
-    const auto          before   = counters.snapshot();
+    auto&      counters = osal::diagnostics(osal::diagnostic_resource::queue);
+    const auto before   = counters.snapshot();
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        CHECK(before.attempts == 0U);
+        osal::queue<int, 1> queue;
+        REQUIRE(queue.valid());
+        REQUIRE(queue.try_send(1));
+        CHECK_FALSE(queue.try_send(2));
+        CHECK(queue.statistics().attempts == 0U);
+        CHECK(queue.statistics().backlog == 0U);
+        return;
+    }
     osal::queue<int, 1> queue;
     REQUIRE(queue.valid());
     REQUIRE(queue.try_send(1));
@@ -121,8 +152,13 @@ TEST_CASE("diagnostics: queue failures, drops, and backlog are observed without 
 
 TEST_CASE("diagnostics: work queue observes backlog, contention, and rejected submissions")
 {
-    auto&            counters = osal::diagnostics(osal::diagnostic_resource::work_queue);
-    const auto       before   = counters.snapshot();
+    auto&      counters = osal::diagnostics(osal::diagnostic_resource::work_queue);
+    const auto before   = counters.snapshot();
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        CHECK(before.attempts == 0U);
+        return;
+    }
     blocked_work     state;
     osal::work_queue work{worker_stack, sizeof(worker_stack), 1U};
     REQUIRE(work.valid());

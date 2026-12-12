@@ -211,16 +211,19 @@ public:
     {
         const result status =
             valid_ ? osal_work_queue_submit(&handle_, func, arg) : result{error_code::not_initialized};
-        operations_.attempt(status);
-        diagnostics(diagnostic_resource::work_queue).attempt(status);
-        if (status == error_code::overflow || status == error_code::would_block)
+        if constexpr (diagnostics_enabled)
         {
-            operations_.dropped();
-            operations_.contended();
-            diagnostics(diagnostic_resource::work_queue).dropped();
-            diagnostics(diagnostic_resource::work_queue).contended();
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::work_queue).attempt(status);
+            if (status == error_code::overflow || status == error_code::would_block)
+            {
+                operations_.dropped();
+                operations_.contended();
+                diagnostics(diagnostic_resource::work_queue).dropped();
+                diagnostics(diagnostic_resource::work_queue).contended();
+            }
+            (void)pending();
         }
-        (void)pending();
         return status;
     }
 
@@ -255,14 +258,17 @@ public:
     {
         const tick_t ticks  = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
         const result status = valid_ ? osal_work_queue_flush(&handle_, ticks) : result{error_code::not_initialized};
-        operations_.attempt(status);
-        diagnostics(diagnostic_resource::work_queue).attempt(status);
-        if (status == error_code::timeout || status == error_code::overflow || status == error_code::would_block)
+        if constexpr (diagnostics_enabled)
         {
-            operations_.contended();
-            diagnostics(diagnostic_resource::work_queue).contended();
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::work_queue).attempt(status);
+            if (status == error_code::timeout || status == error_code::overflow || status == error_code::would_block)
+            {
+                operations_.contended();
+                diagnostics(diagnostic_resource::work_queue).contended();
+            }
+            (void)pending();
         }
-        (void)pending();
         return status;
     }
 
@@ -276,9 +282,12 @@ public:
     [[nodiscard]] result cancel_all() noexcept
     {
         const result status = valid_ ? osal_work_queue_cancel_all(&handle_) : result{error_code::not_initialized};
-        operations_.attempt(status);
-        diagnostics(diagnostic_resource::work_queue).attempt(status);
-        (void)pending();
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::work_queue).attempt(status);
+            (void)pending();
+        }
         return status;
     }
 
@@ -316,7 +325,10 @@ public:
     [[nodiscard]] std::size_t pending() const noexcept
     {
         const auto count = valid_ ? osal_work_queue_pending(&handle_) : 0U;
-        operations_.set_backlog(static_cast<std::uint32_t>(count));
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.set_backlog(static_cast<std::uint32_t>(count));
+        }
         return count;
     }
 
@@ -348,10 +360,10 @@ private:
         }
     }
 
-    result                             initialization_status_{error_code::not_initialized};
-    mutable diagnostic_counters        operations_{};
-    bool                               valid_;
-    active_traits::work_queue_handle_t handle_{};
+    result                                            initialization_status_{error_code::not_initialized};
+    [[no_unique_address]] mutable diagnostic_counters operations_{};
+    bool                                              valid_;
+    active_traits::work_queue_handle_t                handle_{};
 };
 
 /// @} // osal_work_queue

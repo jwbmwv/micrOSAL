@@ -450,6 +450,10 @@ extern "C" osal_result_t osal_c_diagnostics_read(osal_diagnostic_resource resour
     {
         return OSAL_INVALID_ARGUMENT;
     }
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        return OSAL_NOT_SUPPORTED;
+    }
     const auto values = osal::diagnostics(static_cast<osal::diagnostic_resource>(resource)).snapshot();
     *snapshot         = {values.capacity, values.in_use,     values.high_water, values.attempts, values.successes,
                          values.failures, values.contention, values.drops,      values.backlog};

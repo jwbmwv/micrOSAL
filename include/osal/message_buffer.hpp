@@ -58,6 +58,7 @@
 
 #include "backends.hpp"
 #include "clock.hpp"
+#include "detail/abi_guard.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstddef>
@@ -75,6 +76,23 @@ using osal_mb_length_t = std::uint16_t;
 #else
 using osal_mb_length_t = OSAL_MESSAGE_BUFFER_LENGTH_TYPE;
 #endif
+
+namespace osal::detail
+{
+
+template<typename LengthType>
+void message_buffer_abi_guard() noexcept;
+
+// Internal linkage for the same reason as detail::abi_guard_reference.
+#if defined(OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE)
+static auto* const message_buffer_abi_guard_reference OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE =
+    &message_buffer_abi_guard<osal_mb_length_t>;
+#else
+static const abi_guard_startup_reference<&message_buffer_abi_guard<osal_mb_length_t>>
+    message_buffer_abi_guard_reference{};
+#endif
+
+}  // namespace osal::detail
 
 /// @brief Byte overhead per message (size of the length prefix).
 static constexpr std::size_t kMsgHeaderBytes = sizeof(osal_mb_length_t);

@@ -91,6 +91,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cla
         target_compile_definitions(test_timer PRIVATE OSAL_TEST_TIMER_FAULT_INJECTION)
         target_link_options(test_timer PRIVATE "LINKER:--wrap=poll")
         osal_add_test(test_delayable_work_faults test_delayable_work_faults.cpp)
+        target_compile_definitions(test_delayable_work_faults PRIVATE OSAL_TEST_DYNAMIC_TICK_PERIOD)
         target_link_options(test_delayable_work_faults PRIVATE
             "LINKER:--wrap=osal_clock_monotonic_ms"
             "LINKER:--wrap=osal_clock_ticks"
@@ -135,6 +136,19 @@ if(OSAL_BACKEND STREQUAL "LINUX" OR OSAL_BACKEND STREQUAL "POSIX")
     add_test(NAME test_version_consistency
         COMMAND ${CMAKE_COMMAND} "-DOSAL_TEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/test_version_consistency.cmake")
+    if(OSAL_BACKEND STREQUAL "LINUX")
+        add_test(NAME test_abi_guard_mismatches
+            COMMAND ${CMAKE_COMMAND}
+                "-DCXX=${CMAKE_CXX_COMPILER}"
+                "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}"
+                "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+                "-DINCLUDE_DIR=${PROJECT_SOURCE_DIR}/include"
+                "-DLIBRARY=$<TARGET_FILE:microsal>"
+                "-DTICK_WIDTH=${OSAL_TICK_WIDTH}"
+                "-DNATIVE_TICK_BITS=${_OSAL_NATIVE_TICK_BITS}"
+                "-DDIAGNOSTICS=${OSAL_DIAGNOSTICS}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_abi_guard.cmake")
+    endif()
     osal_add_test(test_mutex_policy test_mutex_policy.cpp)
     osal_add_test(test_backend_conformance test_backend_conformance.cpp)
     osal_add_test(test_emulation_concurrency test_emulation_concurrency.cpp)

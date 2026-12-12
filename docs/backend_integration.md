@@ -469,6 +469,9 @@ If violated, compilation fails with a clear error so mismatched timeout-width
 configurations are caught early.
 
 Zephyr integration sets this automatically from `CONFIG_TIMEOUT_64BIT`.
+The Zephyr module exports its include directory and all Kconfig-derived
+`OSAL_*` definitions through `zephyr_include_directories()` and
+`zephyr_compile_definitions()`, so applications should not set them separately.
 In Zephyr Kconfig, MicrOSAL exposes only 32-bit and 64-bit tick-width choices.
 Zephyr can also enable strict mode via `CONFIG_MICRO_OSAL_STRICT_TICK_INFERENCE`.
 

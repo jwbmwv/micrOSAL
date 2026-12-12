@@ -10,6 +10,18 @@
 namespace osal
 {
 
+#if defined(OSAL_CFG_DIAGNOSTICS)
+static_assert(OSAL_CFG_DIAGNOSTICS == 0 || OSAL_CFG_DIAGNOSTICS == 1,
+              "OSAL_CFG_DIAGNOSTICS must be 0 (off) or 1 (on); omit it for automatic mode.");
+inline constexpr bool diagnostics_enabled = OSAL_CFG_DIAGNOSTICS != 0;
+#if OSAL_CFG_DIAGNOSTICS == 1
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
+              "Diagnostics require lock-free uint32 atomics; select OSAL_DIAGNOSTICS=AUTO or OFF.");
+#endif
+#else
+inline constexpr bool diagnostics_enabled = std::atomic<std::uint32_t>::is_always_lock_free;
+#endif
+
 /// Independently sampled gauges and modulo-2^32 operation counters.
 struct diagnostic_snapshot
 {
@@ -24,10 +36,27 @@ struct diagnostic_snapshot
     std::uint32_t backlog{};     ///< Current queued work or messages.
 };
 
-/// @brief Thread-safe, allocation-free counters and gauges for one resource.
-/// @details Each field is sampled independently with relaxed atomic operations;
-///          a snapshot is therefore not a transactionally consistent view.
-class diagnostic_counters
+enum class diagnostic_resource : std::size_t
+{
+    mutex,
+    semaphore,
+    queue,
+    thread,
+    timer,
+    work_queue,
+    emulated_memory_pool,
+    emulated_work_queue,
+    count
+};
+
+namespace detail
+{
+
+template<bool Enabled>
+class diagnostic_counters_impl;
+
+template<>
+class diagnostic_counters_impl<true>
 {
 public:
     /// @brief Records one operation outcome.
@@ -96,30 +125,55 @@ private:
     std::atomic<std::uint32_t> contention_{0}, drops_{0}, backlog_{0};
 };
 
-enum class diagnostic_resource : std::size_t
+template<>
+class diagnostic_counters_impl<false>
 {
-    mutex,
-    semaphore,
-    queue,
-    thread,
-    timer,
-    work_queue,
-    emulated_memory_pool,
-    emulated_work_queue,
-    count
+public:
+    void                              attempt(result) noexcept {}
+    void                              acquire() noexcept {}
+    void                              release() noexcept {}
+    void                              set_capacity(std::uint32_t) noexcept {}
+    void                              dropped() noexcept {}
+    void                              contended() noexcept {}
+    void                              set_backlog(std::uint32_t) noexcept {}
+    [[nodiscard]] diagnostic_snapshot snapshot() const noexcept { return {}; }
 };
 
-namespace detail
+template<bool Enabled>
+struct diagnostic_resource_storage;
+
+template<>
+struct diagnostic_resource_storage<true>
 {
-inline std::array<diagnostic_counters, static_cast<std::size_t>(diagnostic_resource::count)> resource_diagnostics{};
-}
+    static diagnostic_counters_impl<true>& get(std::size_t index) noexcept { return resources[index]; }
+
+    inline static std::array<diagnostic_counters_impl<true>, static_cast<std::size_t>(diagnostic_resource::count)>
+        resources{};
+};
+
+template<>
+struct diagnostic_resource_storage<false>
+{
+    static diagnostic_counters_impl<false>& get(std::size_t) noexcept
+    {
+        static diagnostic_counters_impl<false> disabled;
+        return disabled;
+    }
+};
+
+}  // namespace detail
+
+/// @brief Thread-safe, allocation-free counters and gauges for one resource.
+/// @details When diagnostics are disabled, the counter is empty and snapshots
+///          are zeroed. AUTO mode enables counters only for lock-free uint32 atomics.
+using diagnostic_counters = detail::diagnostic_counters_impl<diagnostics_enabled>;
 
 /// @brief Returns the process-wide counters for a diagnostic resource.
 /// @param[in] resource  Resource category; must be a value other than @c count.
 /// @return Mutable counters with static lifetime for the selected category.
 [[nodiscard]] inline diagnostic_counters& diagnostics(diagnostic_resource resource) noexcept
 {
-    return detail::resource_diagnostics[static_cast<std::size_t>(resource)];
+    return detail::diagnostic_resource_storage<diagnostics_enabled>::get(static_cast<std::size_t>(resource));
 }
 
 }  // namespace osal

@@ -189,8 +189,11 @@ public:
     [[nodiscard]] result checked_give() noexcept
     {
         const result status = valid_ ? osal_semaphore_give(&handle_) : result{error_code::not_initialized};
-        operations_.attempt(status);
-        diagnostics(diagnostic_resource::semaphore).attempt(status);
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::semaphore).attempt(status);
+        }
         return status;
     }
 
@@ -224,12 +227,15 @@ public:
                 status = error_code::not_supported;
             }
         }
-        operations_.attempt(status);
-        diagnostics(diagnostic_resource::semaphore).attempt(status);
-        if (status == error_code::timeout || status == error_code::would_block)
+        if constexpr (diagnostics_enabled)
         {
-            operations_.contended();
-            diagnostics(diagnostic_resource::semaphore).contended();
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::semaphore).attempt(status);
+            if (status == error_code::timeout || status == error_code::would_block)
+            {
+                operations_.contended();
+                diagnostics(diagnostic_resource::semaphore).contended();
+            }
         }
         return status;
     }
@@ -329,10 +335,10 @@ private:
         }
     }
 
-    result                            initialization_status_{error_code::not_initialized};
-    diagnostic_counters               operations_{};
-    bool                              valid_;  ///< Init succeeded.
-    active_traits::semaphore_handle_t handle_{};
+    result                                    initialization_status_{error_code::not_initialized};
+    [[no_unique_address]] diagnostic_counters operations_{};
+    bool                                      valid_;  ///< Init succeeded.
+    active_traits::semaphore_handle_t         handle_{};
 };
 
 /// @} // osal_semaphore

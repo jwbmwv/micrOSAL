@@ -205,7 +205,10 @@ public:
     [[nodiscard]] std::size_t count() const noexcept
     {
         const auto count = valid_ ? osal_queue_count(&handle_) : 0U;
-        operations_.set_backlog(static_cast<std::uint32_t>(count));
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.set_backlog(static_cast<std::uint32_t>(count));
+        }
         return count;
     }
     /// @brief Returns remaining free slots.
@@ -363,20 +366,23 @@ public:
 private:
     result observe(result status, bool sending) noexcept
     {
-        operations_.attempt(status);
-        auto& counters = diagnostics(diagnostic_resource::queue);
-        counters.attempt(status);
-        if (status == error_code::timeout || status == error_code::would_block || status == error_code::overflow)
+        if constexpr (diagnostics_enabled)
         {
-            operations_.contended();
-            counters.contended();
-            if (sending)
+            operations_.attempt(status);
+            auto& counters = diagnostics(diagnostic_resource::queue);
+            counters.attempt(status);
+            if (status == error_code::timeout || status == error_code::would_block || status == error_code::overflow)
             {
-                operations_.dropped();
-                counters.dropped();
+                operations_.contended();
+                counters.contended();
+                if (sending)
+                {
+                    operations_.dropped();
+                    counters.dropped();
+                }
             }
+            (void)count();
         }
-        (void)count();
         return status;
     }
 
@@ -391,8 +397,8 @@ private:
                        false);
     }
 
-    mutable diagnostic_counters   operations_{};
-    active_traits::queue_handle_t handle_{};
+    [[no_unique_address]] mutable diagnostic_counters operations_{};
+    active_traits::queue_handle_t                     handle_{};
     /// @brief Static backing storage — N items of size sizeof(T).
     alignas(T) std::uint8_t storage_[N * sizeof(T)]{};
     result initialization_status_{error_code::not_initialized};

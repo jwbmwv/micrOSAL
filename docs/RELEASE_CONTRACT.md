@@ -1,6 +1,6 @@
 # MicrOSAL Release Contract
 
-This document defines the support boundary for MicrOSAL `0.1.2`.
+This document defines the support boundary for MicrOSAL `0.2.0`.
 
 The release version is declared in all of the following locations, which must
 remain synchronized:
@@ -17,7 +17,15 @@ also trigger reconfiguration on the next build. To check without compiling:
 cmake -P cmake/check_version.cmake
 ```
 
-Version `0.1.2` adds checked `delayable_work::close(timeout)` and hardens
+Version `0.2.0` changes the C++ ABI and adds configurable diagnostics and
+link-time configuration guards. Rebuild the library and all C++ consumers
+together; consumers compiled with a different backend, tick width, native tick
+width, diagnostics mode, or message-buffer length type fail to link. Diagnostics
+default to `AUTO`, enabling counters only when `std::atomic<std::uint32_t>` is
+always lock-free. `ON` requires lock-free atomics, while `OFF` removes counter
+storage and makes the C diagnostics read API return `OSAL_NOT_SUPPORTED`.
+
+Version `0.1.2` added checked `delayable_work::close(timeout)` and hardened
 destructor failure handling. Delayed-work and stop-callback destructors now
 invoke `std::abort()` when checked cleanup cannot establish safe lifetime; use
 explicit close and retain object/context storage on failure when recovery is
@@ -326,6 +334,12 @@ ISR operation paths intentionally do not record these statistics. Shared pool
 high-water marks measure occupied control slots. Queue/work backlog is an
 observation, not a guarantee that a worker has remained idle since the snapshot.
 `osal_c_diagnostics_read` exposes the same global resource snapshots to C.
+Standalone CMake selects the mode with `OSAL_DIAGNOSTICS=AUTO|ON|OFF`, default
+`AUTO`; Zephyr exposes the equivalent Kconfig choice. `AUTO` enables counters
+only when uint32 atomics are always lock-free. Explicit `ON` is rejected at
+compile time on targets without that property. `OFF` returns zero snapshots
+from C++ diagnostic objects and `not_supported` from the C read API, while
+invalid C arguments still return `invalid_argument`.
 
 ### Native-port limitations
 

@@ -17,8 +17,8 @@
 /// @{
 
 #define MICRO_OSAL_VERSION_MAJOR 0
-#define MICRO_OSAL_VERSION_MINOR 1
-#define MICRO_OSAL_VERSION_PATCH 2
+#define MICRO_OSAL_VERSION_MINOR 2
+#define MICRO_OSAL_VERSION_PATCH 0
 
 /// @brief Encodes major.minor.patch into a single integer: (M * 10000 + m * 100 + p).
 #define MICRO_OSAL_VERSION_NUMBER \
@@ -52,7 +52,7 @@ struct version_info
                static_cast<std::uint32_t>(patch);
     }
 
-    /// @brief Returns the version as a dotted string literal, for example @c "0.1.2".
+    /// @brief Returns the version as a dotted string literal, for example @c "0.2.0".
     /// @return Pointer to a null-terminated string with static storage duration.
     [[nodiscard]] static constexpr const char* string() noexcept { return MICRO_OSAL_VERSION_STRING; }
 };

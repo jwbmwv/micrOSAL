@@ -238,9 +238,14 @@ public:
     }
     /// @brief Returns unified per-instance diagnostics.
     /// @details Attempt counters count producer-loan acquisition attempts.
-    /// @return A diagnostic snapshot; occupancy gauges reflect the pool statistics.
+    /// @return A diagnostic snapshot whose occupancy gauges reflect the pool
+    ///         statistics, or a zeroed snapshot when diagnostics are disabled.
     [[nodiscard]] diagnostic_snapshot diagnostics() const noexcept
     {
+        if constexpr (!diagnostics_enabled)
+        {
+            return {};
+        }
         const auto gauges = snapshot();
         auto       result = operations_.snapshot();
         result.capacity   = static_cast<std::uint32_t>(Capacity);
@@ -269,10 +274,10 @@ private:
         T           value{};
         std::size_t references{};
     };
-    mutable mutex              mutex_;
-    std::array<slot, Capacity> slots_{};
-    statistics                 stats_{};
-    diagnostic_counters        operations_;
+    mutable mutex                             mutex_;
+    std::array<slot, Capacity>                slots_{};
+    statistics                                stats_{};
+    [[no_unique_address]] diagnostic_counters operations_;
 };
 
 /// @brief Fixed-capacity pub/sub transport that queues pool indices instead of copying payloads.
@@ -497,9 +502,14 @@ public:
     }
     /// @brief Returns unified per-instance diagnostics.
     /// @details Attempts count publication calls; backlog gauges aggregate subscriber queues.
-    /// @return Diagnostic counters and current capacity/backlog gauges.
+    /// @return Diagnostic counters and current capacity/backlog gauges, or a
+    ///         zeroed snapshot when diagnostics are disabled.
     [[nodiscard]] diagnostic_snapshot diagnostics() const noexcept
     {
+        if constexpr (!diagnostics_enabled)
+        {
+            return {};
+        }
         const auto gauges = snapshot();
         auto       result = operations_.snapshot();
         result.capacity   = static_cast<std::uint32_t>(MaxSubscribers * PerSubCapacity);
@@ -539,6 +549,6 @@ private:
     std::array<subscriber_slot, MaxSubscribers> slots_{};
     subscriber_id                               next_id_{0U};
     statistics                                  stats_{};
-    diagnostic_counters                         operations_;
+    [[no_unique_address]] diagnostic_counters   operations_;
 };
 }  // namespace osal

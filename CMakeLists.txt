@@ -40,26 +40,35 @@ if(DEFINED CONFIG_MICRO_OSAL)
     project(microsal LANGUAGES CXX)
 
     zephyr_library()
-    zephyr_library_include_directories(include)
-    zephyr_library_compile_definitions(OSAL_BACKEND_ZEPHYR)
+    # Headers and ABI-affecting definitions are global so the application and
+    # this library compile public headers with one configuration; otherwise the
+    # ABI guard (correctly) fails to link.
+    zephyr_include_directories(include)
+    zephyr_compile_definitions(OSAL_BACKEND_ZEPHYR)
     if(DEFINED CONFIG_MICRO_OSAL_TICK_WIDTH_64 AND CONFIG_MICRO_OSAL_TICK_WIDTH_64)
-        zephyr_library_compile_definitions(OSAL_CFG_TICK_TYPE_U64)
+        zephyr_compile_definitions(OSAL_CFG_TICK_TYPE_U64)
     else()
-        zephyr_library_compile_definitions(OSAL_CFG_TICK_TYPE_U32)
+        zephyr_compile_definitions(OSAL_CFG_TICK_TYPE_U32)
     endif()
     if(DEFINED CONFIG_TIMEOUT_64BIT AND CONFIG_TIMEOUT_64BIT)
-        zephyr_library_compile_definitions(OSAL_CFG_NATIVE_TICK_BITS=64)
+        zephyr_compile_definitions(OSAL_CFG_NATIVE_TICK_BITS=64)
     else()
-        zephyr_library_compile_definitions(OSAL_CFG_NATIVE_TICK_BITS=32)
+        zephyr_compile_definitions(OSAL_CFG_NATIVE_TICK_BITS=32)
     endif()
     if(DEFINED CONFIG_MICRO_OSAL_STRICT_TICK_INFERENCE AND CONFIG_MICRO_OSAL_STRICT_TICK_INFERENCE)
-        zephyr_library_compile_definitions(OSAL_STRICT_TICK_INFERENCE=1)
+        zephyr_compile_definitions(OSAL_STRICT_TICK_INFERENCE=1)
     else()
-        zephyr_library_compile_definitions(OSAL_STRICT_TICK_INFERENCE=0)
+        zephyr_compile_definitions(OSAL_STRICT_TICK_INFERENCE=0)
+    endif()
+    if(CONFIG_MICRO_OSAL_DIAGNOSTICS_ON)
+        zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=1)
+    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_OFF)
+        zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=0)
     endif()
 
     zephyr_library_sources(
         src/zephyr/zephyr_backend.cpp
+        src/common/abi_guard.cpp
         src/common/osal_c.cpp
     )
     return()
@@ -69,7 +78,7 @@ endif()
 # Standalone cmake project
 # ---------------------------------------------------------------------------
 project(microsal
-    VERSION 0.1.2
+    VERSION 0.2.0
     LANGUAGES C CXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_version.cmake)
@@ -126,6 +135,11 @@ option(OSAL_ZEPHYR_TIMEOUT_64BIT
 option(OSAL_STRICT_TICK_INFERENCE
     "Treat ambiguous AUTO native tick inference as a CMake error instead of warning"
     OFF)
+set(OSAL_DIAGNOSTICS "AUTO" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
+set_property(CACHE OSAL_DIAGNOSTICS PROPERTY STRINGS AUTO ON OFF)
+if(NOT OSAL_DIAGNOSTICS MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "Invalid OSAL_DIAGNOSTICS='${OSAL_DIAGNOSTICS}'. Use AUTO, ON, or OFF.")
+endif()
 
 # ---------------------------------------------------------------------------
 # Backend source mapping
@@ -194,7 +208,7 @@ message(STATUS "OSAL backend: ${_OSAL_BACKEND_UPPER} (${OSAL_BACKEND_MACRO})")
 # ---------------------------------------------------------------------------
 # Library target
 # ---------------------------------------------------------------------------
-add_library(microsal STATIC ${OSAL_BACKEND_SRC} src/common/osal_c.cpp)
+add_library(microsal STATIC ${OSAL_BACKEND_SRC} src/common/abi_guard.cpp src/common/osal_c.cpp)
 
 target_include_directories(microsal
     PUBLIC
@@ -206,6 +220,12 @@ target_compile_definitions(microsal
     PUBLIC
         ${OSAL_BACKEND_MACRO}
 )
+
+if(OSAL_DIAGNOSTICS STREQUAL "ON")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=1)
+elseif(OSAL_DIAGNOSTICS STREQUAL "OFF")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=0)
+endif()
 
 if(OSAL_TICK_WIDTH STREQUAL "64")
     target_compile_definitions(microsal PUBLIC OSAL_CFG_TICK_TYPE_U64)
