@@ -279,6 +279,10 @@ TEST_CASE("owned receive reserves subscriber while waiting")
 
 TEST_CASE("owned pool and topic expose unified operation diagnostics")
 {
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        return;
+    }
     owned_topic::pool_type pool;
     auto                   first  = pool.try_loan();
     auto                   second = pool.try_loan();

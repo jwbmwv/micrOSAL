@@ -94,13 +94,14 @@ initialization/close failures and ownership retention, mutex inheritance and
 robust recovery, and actual diagnostics. Lifecycle fault injection wraps
 creation/destruction rather than inferring error preservation from `valid()`.
 
-The refreshed Linux runs pass **41/41** CTest checks in both C++20 and C++23,
-including the new version-consistency script. Previously recorded full runs
+The refreshed Linux runs pass **42/42** CTest checks in C++20 with diagnostics
+enabled and disabled, and in C++23 AUTO mode, including ABI mismatch
+link checks. Previously recorded full runs
 passed POSIX **39/39** and Linux ASan/UBSan/alignment **40/40** before that script
 was registered; the current POSIX configuration adds the same version check.
 Hosted bare-metal, RTEMS, and INTEGRITY each pass **34/34** binaries. The
 current Zephyr suite contains **119** cases across 28 suites. Installed-package
-validation requests version `0.1.2` and checks that the 0.1 ABI rejects a `0.0`
+validation requests version `0.2.0` and checks that the 0.2 ABI rejects a `0.0`
 request. These portable/hosted results do not certify unprovisioned native
 SDKs, real ISR notification, SMP reclamation, or hardware real-time behavior.
 
@@ -145,7 +146,7 @@ Ten configurations are covered by automated builds or runtime suites:
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
-| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 41/41; C++20 and feature-required C++23 |
+| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 42/42; C++20 diagnostics ON/OFF and feature-required C++23 |
 | POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 39/39 last full run; version-check script subsequently added |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | ✅ 34/34; production threads unsupported |
 | RTEMS | CMake / CTest (doctest) | Hosted POSIX profile; no RTEMS SDK | ✅ 34/34 hosted regressions only |

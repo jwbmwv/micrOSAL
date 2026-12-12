@@ -29,6 +29,7 @@ FetchContent_MakeAvailable(threadx doctest)
 
 add_library(microsal STATIC
     ../../src/threadx/threadx_backend.cpp
+    ../../src/common/abi_guard.cpp
     ../../src/common/osal_c.cpp
 )
 target_include_directories(microsal PUBLIC ../../include)

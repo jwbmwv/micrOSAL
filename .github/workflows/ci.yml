@@ -38,7 +38,7 @@ jobs:
         run: CLANGXX=clang++-18 CC=clang-18 ./scripts/check_public_headers.sh
       - name: Check generated configuration reference
         run: python3 scripts/configuration_docs.py --check
-      - name: Record known embedded portability gaps
+      - name: Verify embedded portability baselines
         run: CLANGXX=clang++-18 ./scripts/check_portability_baseline.sh
 
   # -------------------------------------------------------------------
@@ -104,6 +104,23 @@ jobs:
 
       - name: Test C++23 configuration
         run: ctest --test-dir build-cxx23 --output-on-failure --timeout 120
+
+  diagnostics-off-test:
+    name: "Build & Test (diagnostics disabled)"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: |
+          cmake -B build-diagnostics-off \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DOSAL_BACKEND=LINUX \
+            -DOSAL_DIAGNOSTICS=OFF \
+            -DOSAL_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build-diagnostics-off -j $(nproc)
+      - name: Test
+        run: ctest --test-dir build-diagnostics-off --output-on-failure --timeout 120
 
   cxx26-test:
     name: "Build & Test (C++26, advisory)"

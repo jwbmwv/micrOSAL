@@ -113,6 +113,13 @@ TEST_CASE("c_api: high-resolution clock and deadline helper mirror C++ support")
 TEST_CASE("c_api: diagnostics include C-owned resources and preserve invalid-output errors")
 {
     osal_diagnostic_snapshot before{}, during{}, after{};
+    CHECK(osal_c_diagnostics_read(static_cast<osal_diagnostic_resource>(99), &before) == OSAL_INVALID_ARGUMENT);
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        CHECK(osal_c_diagnostics_read(OSAL_DIAGNOSTIC_MUTEX, nullptr) == OSAL_INVALID_ARGUMENT);
+        CHECK(osal_c_diagnostics_read(OSAL_DIAGNOSTIC_MUTEX, &before) == OSAL_NOT_SUPPORTED);
+        return;
+    }
     REQUIRE(osal_c_diagnostics_read(OSAL_DIAGNOSTIC_MUTEX, &before) == OSAL_OK);
     osal_mutex_handle handle{};
     REQUIRE(osal_c_mutex_create(&handle, 0) == OSAL_OK);

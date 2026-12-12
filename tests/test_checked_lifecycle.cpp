@@ -325,7 +325,10 @@ TEST_CASE("checked lifecycle: rejected destruction retains ownership and live di
     CHECK(semaphore.close() == osal::error_code::unknown);
     CHECK(semaphore.valid());
     CHECK(semaphore.checked_take(osal::milliseconds{0}).ok());
-    CHECK(osal::diagnostics(osal::diagnostic_resource::semaphore).snapshot().in_use == before.in_use);
+    if constexpr (osal::diagnostics_enabled)
+    {
+        CHECK(osal::diagnostics(osal::diagnostic_resource::semaphore).snapshot().in_use == before.in_use);
+    }
     fail_semaphore_destroy = false;
     CHECK(semaphore.close().ok());
 

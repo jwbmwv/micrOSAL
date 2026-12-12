@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Records known portability gaps before the follow-up fixes land.
+# Validates embedded diagnostics and timeout-conversion portability baselines.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -59,9 +59,14 @@ COMMON_FLAGS=(
     "-I$ROOT/include"
 )
 
-"$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -c "$TMP_DIR/queue_link.cpp" \
+"$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -ffunction-sections -fdata-sections \
+    -c "$TMP_DIR/queue_link.cpp" \
     -o "$TMP_DIR/queue_m4.o"
-"$ARM_CXX" -mcpu=cortex-m4 -mthumb "$TMP_DIR/queue_m4.o" --specs=nosys.specs -o "$TMP_DIR/queue_m4.elf" \
+"$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -ffunction-sections -fdata-sections \
+    -c "$ROOT/src/common/abi_guard.cpp" \
+    -o "$TMP_DIR/abi_guard_m4.o"
+"$ARM_CXX" -mcpu=cortex-m4 -mthumb "$TMP_DIR/queue_m4.o" "$TMP_DIR/abi_guard_m4.o" --specs=nosys.specs \
+    -Wl,--gc-sections -o "$TMP_DIR/queue_m4.elf" \
     >"$TMP_DIR/m4.log" 2>&1 || {
     cat "$TMP_DIR/m4.log" >&2
     echo "ERROR: baseline Cortex-M4 queue link unexpectedly failed." >&2
@@ -71,19 +76,26 @@ echo "Cortex-M4 baseline: queue link succeeds."
 echo "Cortex-M4 queue probe object size (bytes):"
 "$ARM_SIZE" "$TMP_DIR/queue_m4.o"
 
-if "$ARM_CXX" -mcpu=cortex-m0plus "${COMMON_FLAGS[@]}" "$TMP_DIR/queue_link.cpp" \
+if ! "$ARM_CXX" -mcpu=cortex-m0plus "${COMMON_FLAGS[@]}" -DOSAL_CFG_DIAGNOSTICS=0 \
+    "$TMP_DIR/queue_link.cpp" "$ROOT/src/common/abi_guard.cpp" \
     --specs=nosys.specs -o "$TMP_DIR/queue_m0.elf" >"$TMP_DIR/m0.log" 2>&1; then
-    echo "ERROR: baseline Cortex-M0+ queue link unexpectedly succeeded; update this probe after the diagnostics fix." >&2
+    cat "$TMP_DIR/m0.log" >&2
+    echo "ERROR: Cortex-M0+ diagnostics-off queue link failed." >&2
     exit 1
 fi
-for symbol in __atomic_fetch_add_4 __atomic_compare_exchange_4; do
-    if ! grep -Fq "$symbol" "$TMP_DIR/m0.log"; then
-        cat "$TMP_DIR/m0.log" >&2
-        echo "ERROR: Cortex-M0+ failed for an unexpected reason (missing $symbol)." >&2
-        exit 1
-    fi
-done
-echo "Cortex-M0+ baseline: link failure from non-lock-free 32-bit diagnostics atomics confirmed."
+echo "Cortex-M0+ diagnostics-off baseline: queue link succeeds without lock-free atomics."
+
+if "$ARM_CXX" -mcpu=cortex-m0plus "${COMMON_FLAGS[@]}" -DOSAL_CFG_DIAGNOSTICS=1 \
+    -c "$TMP_DIR/queue_link.cpp" -o "$TMP_DIR/queue_m0_on.o" >"$TMP_DIR/m0_on.log" 2>&1; then
+    echo "ERROR: Cortex-M0+ accepted diagnostics-on despite non-lock-free uint32 atomics." >&2
+    exit 1
+fi
+if ! grep -Fq "Diagnostics require lock-free uint32 atomics" "$TMP_DIR/m0_on.log"; then
+    cat "$TMP_DIR/m0_on.log" >&2
+    echo "ERROR: Cortex-M0+ diagnostics-on failed for an unexpected reason." >&2
+    exit 1
+fi
+echo "Cortex-M0+ diagnostics-on baseline: compile-time rejection confirmed."
 
 cat >"$TMP_DIR/timed_wait.cpp" <<'EOF'
 #include <osal/semaphore.hpp>
@@ -96,13 +108,13 @@ EOF
 "$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -c "$TMP_DIR/timed_wait.cpp" \
     -o "$TMP_DIR/timed_wait.o"
 undefined_symbols="$("$ARM_NM" -u "$TMP_DIR/timed_wait.o")"
-for symbol in __aeabi_uldivmod; do
-    if ! grep -Fq "$symbol" <<<"$undefined_symbols"; then
-        echo "ERROR: expected baseline division helper $symbol was not referenced." >&2
+for symbol in __aeabi_ldivmod __aeabi_uldivmod; do
+    if grep -Fq "$symbol" <<<"$undefined_symbols"; then
+        echo "ERROR: fixed-period timed wait still references division helper $symbol." >&2
         exit 1
     fi
 done
-echo "Cortex-M4 baseline: timed wait references compiler division helpers."
+echo "Cortex-M4 fixed-period timed wait: no 64-bit division helper references."
 
 cat >"$TMP_DIR/footprint.cpp" <<'EOF'
 #include <osal/mutex.hpp>

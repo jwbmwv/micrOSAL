@@ -57,9 +57,15 @@ if(DEFINED CONFIG_MICRO_OSAL)
     else()
         zephyr_library_compile_definitions(OSAL_STRICT_TICK_INFERENCE=0)
     endif()
+    if(CONFIG_MICRO_OSAL_DIAGNOSTICS_ON)
+        zephyr_library_compile_definitions(OSAL_CFG_DIAGNOSTICS=1)
+    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_OFF)
+        zephyr_library_compile_definitions(OSAL_CFG_DIAGNOSTICS=0)
+    endif()
 
     zephyr_library_sources(
         src/zephyr/zephyr_backend.cpp
+        src/common/abi_guard.cpp
         src/common/osal_c.cpp
     )
     return()
@@ -69,7 +75,7 @@ endif()
 # Standalone cmake project
 # ---------------------------------------------------------------------------
 project(microsal
-    VERSION 0.1.2
+    VERSION 0.2.0
     LANGUAGES C CXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_version.cmake)
@@ -126,6 +132,11 @@ option(OSAL_ZEPHYR_TIMEOUT_64BIT
 option(OSAL_STRICT_TICK_INFERENCE
     "Treat ambiguous AUTO native tick inference as a CMake error instead of warning"
     OFF)
+set(OSAL_DIAGNOSTICS "AUTO" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
+set_property(CACHE OSAL_DIAGNOSTICS PROPERTY STRINGS AUTO ON OFF)
+if(NOT OSAL_DIAGNOSTICS MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "Invalid OSAL_DIAGNOSTICS='${OSAL_DIAGNOSTICS}'. Use AUTO, ON, or OFF.")
+endif()
 
 # ---------------------------------------------------------------------------
 # Backend source mapping
@@ -194,7 +205,7 @@ message(STATUS "OSAL backend: ${_OSAL_BACKEND_UPPER} (${OSAL_BACKEND_MACRO})")
 # ---------------------------------------------------------------------------
 # Library target
 # ---------------------------------------------------------------------------
-add_library(microsal STATIC ${OSAL_BACKEND_SRC} src/common/osal_c.cpp)
+add_library(microsal STATIC ${OSAL_BACKEND_SRC} src/common/abi_guard.cpp src/common/osal_c.cpp)
 
 target_include_directories(microsal
     PUBLIC
@@ -206,6 +217,12 @@ target_compile_definitions(microsal
     PUBLIC
         ${OSAL_BACKEND_MACRO}
 )
+
+if(OSAL_DIAGNOSTICS STREQUAL "ON")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=1)
+elseif(OSAL_DIAGNOSTICS STREQUAL "OFF")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=0)
+endif()
 
 if(OSAL_TICK_WIDTH STREQUAL "64")
     target_compile_definitions(microsal PUBLIC OSAL_CFG_TICK_TYPE_U64)

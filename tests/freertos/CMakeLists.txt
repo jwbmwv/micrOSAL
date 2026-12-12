@@ -52,6 +52,7 @@ FetchContent_MakeAvailable(FreeRTOS_Kernel)
 # root CMakeLists.txt so we can inject the FreeRTOS definitions cleanly.
 add_library(microsal STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/freertos/freertos_backend.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/abi_guard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/common/osal_c.cpp
 )
 

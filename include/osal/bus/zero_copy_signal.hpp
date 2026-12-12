@@ -269,10 +269,10 @@ private:
         T           value{};
         std::size_t references{};
     };
-    mutable mutex              mutex_;
-    std::array<slot, Capacity> slots_{};
-    statistics                 stats_{};
-    diagnostic_counters        operations_;
+    mutable mutex                             mutex_;
+    std::array<slot, Capacity>                slots_{};
+    statistics                                stats_{};
+    [[no_unique_address]] diagnostic_counters operations_;
 };
 
 /// @brief Fixed-capacity pub/sub transport that queues pool indices instead of copying payloads.
@@ -539,6 +539,6 @@ private:
     std::array<subscriber_slot, MaxSubscribers> slots_{};
     subscriber_id                               next_id_{0U};
     statistics                                  stats_{};
-    diagnostic_counters                         operations_;
+    [[no_unique_address]] diagnostic_counters   operations_;
 };
 }  // namespace osal

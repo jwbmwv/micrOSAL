@@ -76,6 +76,36 @@ using osal_mb_length_t = std::uint16_t;
 using osal_mb_length_t = OSAL_MESSAGE_BUFFER_LENGTH_TYPE;
 #endif
 
+namespace osal::detail
+{
+
+template<typename LengthType>
+void message_buffer_abi_guard() noexcept;
+
+#if defined(__has_attribute) && !defined(__arm__) && !defined(__thumb__)
+#if __has_attribute(retain)
+inline auto* const message_buffer_abi_guard_reference __attribute__((used, retain)) =
+    &message_buffer_abi_guard<osal_mb_length_t>;
+#else
+struct message_buffer_abi_guard_startup_reference
+{
+    message_buffer_abi_guard_startup_reference() noexcept { message_buffer_abi_guard<osal_mb_length_t>(); }
+};
+inline message_buffer_abi_guard_startup_reference message_buffer_abi_guard_reference{};
+#endif
+#elif defined(__GNUC__) && (__GNUC__ >= 11) && !defined(__arm__) && !defined(__thumb__)
+inline auto* const message_buffer_abi_guard_reference __attribute__((used, retain)) =
+    &message_buffer_abi_guard<osal_mb_length_t>;
+#else
+struct message_buffer_abi_guard_startup_reference
+{
+    message_buffer_abi_guard_startup_reference() noexcept { message_buffer_abi_guard<osal_mb_length_t>(); }
+};
+inline message_buffer_abi_guard_startup_reference message_buffer_abi_guard_reference{};
+#endif
+
+}  // namespace osal::detail
+
 /// @brief Byte overhead per message (size of the length prefix).
 static constexpr std::size_t kMsgHeaderBytes = sizeof(osal_mb_length_t);
 

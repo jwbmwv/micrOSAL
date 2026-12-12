@@ -484,3 +484,5 @@ consteval void require_backend_support() noexcept
 /// @} // osal_backend
 
 }  // namespace osal
+
+#include "detail/abi_guard.hpp"

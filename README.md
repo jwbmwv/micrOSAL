@@ -193,7 +193,7 @@ After installation, use `find_package(microsal CONFIG REQUIRED)` and link
 The legacy installed `MicrOSAL::microsal` target remains available.
 
 ```cmake
-find_package(microsal 0.1.2 CONFIG REQUIRED)
+find_package(microsal 0.2.0 CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE MicrOSAL::OSAL)
 ```
 
@@ -240,6 +240,10 @@ cmake -B build -DOSAL_BACKEND=LINUX -DOSAL_BUILD_TESTS=ON
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
+
+Diagnostics default to `AUTO` (enabled when uint32 atomics are always
+lock-free). Set `-DOSAL_DIAGNOSTICS=OFF` for builds that should omit diagnostic
+counters, or `ON` to require lock-free diagnostics.
 
 ### Bare-metal
 
@@ -315,7 +319,7 @@ toolchain and core support them.
 
 | Backend | Test suite | Runner | Status |
 | --- | --- | --- | --- |
-| Linux | CTest / doctest + scripts | Native process | ✅ 41/41 checks, including version consistency, conformance, fault injection, package, and documentation tests |
+| Linux | CTest / doctest + scripts | Native process | ✅ 42/42 checks, including ABI guards, version consistency, conformance, fault injection, and package tests |
 | POSIX | CTest / doctest + scripts | Native process | ✅ 39/39 last full run; version-check script subsequently added |
 | Bare-metal | CTest / doctest | Native process with hosted self-tick/context helper | ✅ 34/34 hosted regression binaries; production threads unsupported |
 | RTEMS | CTest / doctest | Hosted POSIX profile, not the RTEMS SDK | ✅ 34/34 hosted binaries |

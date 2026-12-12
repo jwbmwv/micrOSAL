@@ -551,8 +551,11 @@ TEST_CASE("wait signal: unsupported backends report explicit capability failure"
         CHECK(objects.wait(signal, nullptr, 0U, count) == osal::error_code::not_supported);
         CHECK(count == 0U);
         const auto after = osal::diagnostics(osal::diagnostic_resource::semaphore).snapshot();
-        CHECK(after.in_use == before.in_use);
-        CHECK(after.attempts == before.attempts);
+        if constexpr (osal::diagnostics_enabled)
+        {
+            CHECK(after.in_use == before.in_use);
+            CHECK(after.attempts == before.attempts);
+        }
     }
     else
     {
@@ -740,21 +743,30 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
             REQUIRE(first.valid());
             REQUIRE(second.valid());
             const auto created = counters.snapshot();
-            CHECK(created.in_use == before.in_use + 2U);
-            CHECK(created.attempts == before.attempts + 2U);
-            CHECK(created.successes == before.successes + 2U);
-            CHECK(created.high_water >= created.in_use);
+            if constexpr (osal::diagnostics_enabled)
+            {
+                CHECK(created.in_use == before.in_use + 2U);
+                CHECK(created.attempts == before.attempts + 2U);
+                CHECK(created.successes == before.successes + 2U);
+                CHECK(created.high_water >= created.in_use);
+            }
             CHECK(first.notify().ok());
             if constexpr (!osal::wait_signal::isr_notification_supported)
             {
                 CHECK(first.notify_from_isr() == osal::error_code::not_supported);
             }
-            CHECK(counters.snapshot().attempts == created.attempts);
+            if constexpr (osal::diagnostics_enabled)
+            {
+                CHECK(counters.snapshot().attempts == created.attempts);
+            }
         }
         const auto destroyed = counters.snapshot();
-        CHECK(destroyed.in_use == before.in_use);
-        CHECK(destroyed.attempts == before.attempts + 4U);
-        CHECK(destroyed.successes == before.successes + 4U);
+        if constexpr (osal::diagnostics_enabled)
+        {
+            CHECK(destroyed.in_use == before.in_use);
+            CHECK(destroyed.attempts == before.attempts + 4U);
+            CHECK(destroyed.successes == before.successes + 4U);
+        }
     }
 
 #ifdef OSAL_TEST_WAIT_SIGNAL_FAULTS
@@ -800,9 +812,12 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         }
         fail_destroy.store(false);
         const auto failed = counters.snapshot();
-        CHECK(failed.in_use == before.in_use + 1U);
-        CHECK(failed.attempts == before.attempts + 2U);
-        CHECK(failed.failures == before.failures + 1U);
+        if constexpr (osal::diagnostics_enabled)
+        {
+            CHECK(failed.in_use == before.in_use + 1U);
+            CHECK(failed.attempts == before.attempts + 2U);
+            CHECK(failed.failures == before.failures + 1U);
+        }
         // The mock reported failure after native cleanup; balance the fixture gauge.
         counters.release();
     }
@@ -821,9 +836,12 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         }
         fail_create.store(false);
         const auto failed = counters.snapshot();
-        CHECK(failed.in_use == before.in_use);
-        CHECK(failed.attempts == before.attempts + 1U);
-        CHECK(failed.failures == before.failures + 1U);
+        if constexpr (osal::diagnostics_enabled)
+        {
+            CHECK(failed.in_use == before.in_use);
+            CHECK(failed.attempts == before.attempts + 1U);
+            CHECK(failed.failures == before.failures + 1U);
+        }
         osal::wait_signal signal;
         REQUIRE(signal.valid());
         fail_take.store(true);
