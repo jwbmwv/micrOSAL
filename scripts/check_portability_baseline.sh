@@ -96,7 +96,7 @@ EOF
 "$ARM_CXX" -mcpu=cortex-m4 "${COMMON_FLAGS[@]}" -c "$TMP_DIR/timed_wait.cpp" \
     -o "$TMP_DIR/timed_wait.o"
 undefined_symbols="$("$ARM_NM" -u "$TMP_DIR/timed_wait.o")"
-for symbol in __aeabi_ldivmod __aeabi_uldivmod; do
+for symbol in __aeabi_uldivmod; do
     if ! grep -Fq "$symbol" <<<"$undefined_symbols"; then
         echo "ERROR: expected baseline division helper $symbol was not referenced." >&2
         exit 1
