@@ -33,6 +33,7 @@
 #include <cstring>
 #include <type_traits>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Creates a backend queue backed by caller-owned storage where required.
@@ -103,6 +104,7 @@ extern "C"
     std::size_t osal_queue_free(const osal::active_traits::queue_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

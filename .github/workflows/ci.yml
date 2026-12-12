@@ -27,6 +27,20 @@ jobs:
       - name: Check formatting
         run: CLANG_FORMAT=clang-format-18 ./scripts/format.sh --check
 
+  portability-contracts:
+    name: Public header and configuration baselines
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Clang and ARM cross compiler
+        run: sudo apt-get update && sudo apt-get install -y clang-18 gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Check public headers
+        run: CLANGXX=clang++-18 CC=clang-18 ./scripts/check_public_headers.sh
+      - name: Check generated configuration reference
+        run: python3 scripts/configuration_docs.py --check
+      - name: Record known embedded portability gaps
+        run: CLANGXX=clang++-18 ./scripts/check_portability_baseline.sh
+
   # -------------------------------------------------------------------
   # Build + test matrix (hosted backends)
   # -------------------------------------------------------------------

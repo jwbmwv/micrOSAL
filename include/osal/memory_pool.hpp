@@ -43,6 +43,7 @@
 #include <expected>
 #endif
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a fixed-size block pool.
@@ -88,6 +89,7 @@ extern "C"
     std::size_t osal_memory_pool_available(const osal::active_traits::memory_pool_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

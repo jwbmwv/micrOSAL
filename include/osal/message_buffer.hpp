@@ -82,6 +82,7 @@ static constexpr std::size_t kMsgHeaderBytes = sizeof(osal_mb_length_t);
 // ---------------------------------------------------------------------------
 // C-linkage backend functions (implemented per backend)
 // ---------------------------------------------------------------------------
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Initialise a message buffer.
@@ -154,6 +155,7 @@ extern "C"
     osal::result osal_message_buffer_reset(osal::active_traits::message_buffer_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

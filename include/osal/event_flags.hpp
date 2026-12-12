@@ -25,6 +25,7 @@
 #include "types.hpp"
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create an event-flags group with all bits clear.
@@ -88,6 +89,7 @@ extern "C"
                                           osal::event_bits_t                         bits) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {
