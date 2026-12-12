@@ -238,9 +238,14 @@ public:
     }
     /// @brief Returns unified per-instance diagnostics.
     /// @details Attempt counters count producer-loan acquisition attempts.
-    /// @return A diagnostic snapshot; occupancy gauges reflect the pool statistics.
+    /// @return A diagnostic snapshot whose occupancy gauges reflect the pool
+    ///         statistics, or a zeroed snapshot when diagnostics are disabled.
     [[nodiscard]] diagnostic_snapshot diagnostics() const noexcept
     {
+        if constexpr (!diagnostics_enabled)
+        {
+            return {};
+        }
         const auto gauges = snapshot();
         auto       result = operations_.snapshot();
         result.capacity   = static_cast<std::uint32_t>(Capacity);
@@ -497,9 +502,14 @@ public:
     }
     /// @brief Returns unified per-instance diagnostics.
     /// @details Attempts count publication calls; backlog gauges aggregate subscriber queues.
-    /// @return Diagnostic counters and current capacity/backlog gauges.
+    /// @return Diagnostic counters and current capacity/backlog gauges, or a
+    ///         zeroed snapshot when diagnostics are disabled.
     [[nodiscard]] diagnostic_snapshot diagnostics() const noexcept
     {
+        if constexpr (!diagnostics_enabled)
+        {
+            return {};
+        }
         const auto gauges = snapshot();
         auto       result = operations_.snapshot();
         result.capacity   = static_cast<std::uint32_t>(MaxSubscribers * PerSubCapacity);
