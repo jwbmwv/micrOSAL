@@ -42,6 +42,7 @@
 #include <cstddef>
 
 // Backend function declarations.
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Creates a backend thread using the supplied entry point and scheduling attributes.
@@ -160,6 +161,7 @@ extern "C"
                                                std::int64_t*                               out_us) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

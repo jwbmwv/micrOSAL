@@ -40,6 +40,7 @@
 /// @brief Signature for a work item callback.
 using osal_work_func_t = void (*)(void* arg);
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create and start a work queue.
@@ -96,6 +97,7 @@ extern "C"
     std::size_t osal_work_queue_pending(const osal::active_traits::work_queue_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

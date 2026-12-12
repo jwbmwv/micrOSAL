@@ -32,9 +32,14 @@
 /// @ingroup osal_core
 #pragma once
 
+#if defined(OSAL_FR_MAX_THREADS) || defined(OSAL_FR_MAX_MUTEXES)
+#error "OSAL_FR_MAX_* is not a valid setting; use OSAL_FREERTOS_MAX_*."
+#endif
+
 #include "capabilities.hpp"
 #include "backend_traits.hpp"
 #include "concepts.hpp"
+#include "detail/c_linkage.hpp"
 
 #include <array>
 #include <span>

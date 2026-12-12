@@ -26,6 +26,7 @@
 #include "types.hpp"
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Returns the monotonic time in milliseconds since an arbitrary epoch.
@@ -49,6 +50,7 @@ extern "C"
     /// @return Nominal source resolution in nanoseconds.
     std::int64_t osal_clock_high_resolution_resolution_ns() noexcept;
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

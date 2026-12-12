@@ -34,6 +34,7 @@
 #define OSAL_WAIT_SET_MAX_ENTRIES 16U
 #endif
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a backend wait-set.
@@ -71,6 +72,7 @@ extern "C"
                                     std::size_t max_ready, std::size_t* n_ready, osal::tick_t timeout) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

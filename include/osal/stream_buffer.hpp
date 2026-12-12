@@ -67,6 +67,7 @@
 // ---------------------------------------------------------------------------
 // C-linkage backend functions (implemented per backend)
 // ---------------------------------------------------------------------------
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Initialise a stream buffer.
@@ -138,6 +139,7 @@ extern "C"
     osal::result osal_stream_buffer_reset(osal::active_traits::stream_buffer_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

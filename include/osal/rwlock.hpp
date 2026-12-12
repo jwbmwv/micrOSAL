@@ -40,6 +40,7 @@
 #include <cstddef>
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a read-write lock.
@@ -77,6 +78,7 @@ extern "C"
     osal::result osal_rwlock_write_unlock(osal::active_traits::rwlock_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

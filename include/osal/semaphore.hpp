@@ -27,6 +27,7 @@
 #include <cstdint>
 
 // Backend implementation functions — defined in src/<backend>/*.cpp.
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Creates a backend semaphore with bounded permit count.
@@ -69,6 +70,7 @@ extern "C"
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

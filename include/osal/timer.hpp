@@ -31,6 +31,7 @@
 /// @param[in] arg  User-defined argument passed at timer creation.
 using osal_timer_callback_t = void (*)(void* arg);
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Creates a stopped backend timer.
@@ -87,6 +88,7 @@ extern "C"
     bool osal_timer_is_active(const osal::active_traits::timer_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

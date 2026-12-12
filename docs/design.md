@@ -879,18 +879,11 @@ non-zero timeout does not expire early due to duration truncation.
 
 ## Static Pool Sizing
 
-For backed that use static object pools (FreeRTOS, Zephyr, ThreadX, PX5,
-bare-metal), the pool sizes are defined as preprocessor macros at the top of
-each backend `.cpp` file.  For production, adjust these or replace the pool
-implementation with a deterministic allocator.
-
-| Macro | Default |
-| --- | --- |
-| `OSAL_FR_MAX_THREADS` | 8 |
-| `OSAL_FR_MAX_MUTEXES` | 16 |
-| `OSAL_ZEPHYR_MAX_SEMS` | 16 |
-| `OSAL_TX_MAX_TIMERS` | 8 |
-| … (see each backend) | |
+Backend and shared-emulation pool limits are configurable through compile-time
+macros. Their defaults, source locations, and Zephyr Kconfig overrides are
+listed in the generated [configuration reference](configuration.md). Define
+overrides consistently for the backend translation unit; these are not runtime
+controls.
 
 ---
 

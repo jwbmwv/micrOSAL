@@ -42,6 +42,7 @@
 #include <cstddef>
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a condition variable.
@@ -73,6 +74,7 @@ extern "C"
     osal::result osal_condvar_notify_all(osal::active_traits::condvar_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

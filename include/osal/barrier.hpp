@@ -26,6 +26,7 @@
 #include "types.hpp"
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a barrier for a fixed number of participants.
@@ -46,6 +47,7 @@ extern "C"
     ///                                          responsible for resetting shared state before others proceed.
     osal::result osal_barrier_wait(osal::active_traits::barrier_handle_t* handle) noexcept;
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

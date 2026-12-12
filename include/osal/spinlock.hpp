@@ -27,6 +27,7 @@
 #include "types.hpp"
 #include <cstdint>
 
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Create a native spinlock.
@@ -50,6 +51,7 @@ extern "C"
     /// @param[in,out] handle Initialised spinlock handle held by the caller.
     void osal_spinlock_unlock(osal::active_traits::spinlock_handle_t* handle) noexcept;
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {

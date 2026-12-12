@@ -34,6 +34,7 @@ struct mutex_config;
 }
 
 // Forward-declare backend implementation functions (defined in src/<backend>/).
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
 extern "C"
 {
     /// @brief Creates a backend mutex.
@@ -80,6 +81,7 @@ extern "C"
     osal::result osal_mutex_consistent(osal::active_traits::mutex_handle_t* handle) noexcept;
 
 }  // extern "C"
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 
 namespace osal
 {
