@@ -2,6 +2,29 @@
 
 This document defines the support boundary for MicrOSAL `0.2.0`.
 
+## Readiness Criteria for 1.0
+
+The project will not describe a release as 1.0-ready until all of these are
+published and auditable:
+
+1. **API/ABI stability policy:** define which public headers and symbols are
+   covered, how incompatible changes are versioned, and what migration window
+   applies. The current ABI guard and release-specific contracts are useful
+   mechanisms, but are not by themselves a long-term stability policy.
+2. **Backend evidence levels:** keep implementation/documentation status
+   distinct from build, hosted simulation, real-SDK simulation, and physical
+   hardware validation. Promote a backend to a stronger claim only when its
+   exact SDK/toolchain/runner configuration and passing results are recorded.
+   Hosted POSIX profiles for RTEMS/INTEGRITY and compile-only target checks are
+   not real-target runtime validation.
+3. **Human review record:** every release-bound change, including AI-assisted
+   code and generated documentation, must have an identified human reviewer
+   recorded in its pull request along with the validation evidence reviewed.
+   AI generation disclosure is not a substitute for technical review.
+
+These are release criteria, not assertions that every backend is currently
+validated or that every prior change has a reviewer record.
+
 The release version is declared in all of the following locations, which must
 remain synchronized:
 

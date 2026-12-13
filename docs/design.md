@@ -26,6 +26,13 @@ seventeen backends:
 | `CMSIS_RTOS` | ARM CMSIS-RTOS v1 | `src/cmsis_rtos/cmsis_rtos_backend.cpp` |
 | `CMSIS_RTOS2` | ARM CMSIS-RTOS2 (v2) | `src/cmsis_rtos2/cmsis_rtos2_backend.cpp` |
 
+The typed bus and signal layer under `include/osal/bus/` is an optional
+header-only add-on. It is intentionally not included by `osal/osal.hpp`; core
+applications can use MicrOSAL without including or instantiating the bus APIs.
+The add-on composes existing OSAL primitives and does not add backend ABI hooks.
+Its backend maturity and feature limits are tracked separately in
+[`docs/bus/backends.md`](bus/backends.md).
+
 ---
 
 ## Design Principles

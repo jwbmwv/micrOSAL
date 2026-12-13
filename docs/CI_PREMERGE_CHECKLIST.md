@@ -7,6 +7,7 @@ It mirrors the guardrails in [Agents.md](../Agents.md) and maps directly to curr
 
 - [ ] Formatting check passes.
 - [ ] Hosted Linux configure/build/test passes.
+- [ ] The independent `bus-test` gate passes.
 - [ ] Core clang-tidy pass succeeds.
 - [ ] Header, CMake, and Doxygen versions agree (checked automatically during standalone configuration).
 
@@ -81,6 +82,8 @@ ctest --test-dir build-freertos --output-on-failure
 - [ ] Zephyr test lane rerun in isolated west/module context when Zephyr code paths changed.
 - [ ] Both v3.7.0 LTS (SDK 0.16.8) and v4.5.0 (SDK 1.0.1) remain in the
       `native_sim` and nRF52840 Renode matrix; the advisory discovery sweep follows v4.5.0.
+- [ ] The v4.5.0 Cortex-M0+ `nucleo_l073rz` compile/link lane passes when the
+      Zephyr backend or target portability contract changes; this is not runtime evidence.
 - [ ] The v4.5.0 workspace uses CMake 3.28+ and Python 3.12+.
 - [ ] Capability-gated behavior remains explicit (for example high-resolution clock and CPU query support).
 
@@ -122,7 +125,16 @@ cmake --build build-cxx23 --parallel
 ctest --test-dir build-cxx23 --output-on-failure
 ```
 
-## 4) Off-Rails Checks (must stay true)
+## Release Confidence Record
+
+- [ ] The pull request identifies a human reviewer for AI-assisted or generated changes.
+- [ ] Validation evidence names the backend, SDK/toolchain version, and runner; compile-only and hosted-profile evidence is not described as target runtime validation.
+- [ ] Backend maturity and API/ABI stability claims match the published evidence and release contract.
+
+For 1.0-specific criteria, see
+[Release Contract — Readiness Criteria for 1.0](RELEASE_CONTRACT.md#readiness-criteria-for-10).
+
+## 5) Off-Rails Checks (must stay true)
 
 - [ ] No new backend-specific ABI hooks were introduced when composition over existing primitives is sufficient.
 - [ ] Compile-time capability decisions were not replaced with runtime-only branching unless required by design.
@@ -130,7 +142,7 @@ ctest --test-dir build-cxx23 --output-on-failure
 - [ ] Behavior-changing work includes tests, or documents why tests are infeasible.
 - [ ] Simulation/CI evidence is treated as regression evidence, not hardware sign-off.
 
-## 5) Release Consistency (when versioning/releasing)
+## 6) Release Consistency (when versioning/releasing)
 
 - [ ] Version sync confirmed across:
   - include/osal/version.hpp
@@ -147,12 +159,13 @@ rm -rf docs/doxygen/html docs/doxygen/latex docs/doxygen/xml
 doxygen Doxyfile
 ```
 
-## 6) CI Job Mapping
+## 7) CI Job Mapping
 
 Current workflow jobs in [.github/workflows/ci.yml](../.github/workflows/ci.yml):
 
 - format-check
 - build-test
+- bus-test
 - cxx23-test
 - cxx26-test (advisory, non-blocking; requires native `std::inplace_vector`)
 - clang-tidy
