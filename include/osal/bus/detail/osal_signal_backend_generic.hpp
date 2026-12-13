@@ -351,18 +351,7 @@ private:
 
     // ---- RAII mutex guard (private helper) ---------------------------------
 
-    struct [[nodiscard]] scoped_lock
-    {
-        mutex& mtx_;
-
-        explicit scoped_lock(mutex& m) noexcept : mtx_{m} { mtx_.lock(); }
-        ~scoped_lock() noexcept { mtx_.unlock(); }
-
-        scoped_lock(const scoped_lock&)            = delete;
-        scoped_lock& operator=(const scoped_lock&) = delete;
-        scoped_lock(scoped_lock&&)                 = delete;
-        scoped_lock& operator=(scoped_lock&&)      = delete;
-    };
+    using scoped_lock = mutex::lock_guard;
 
     // ---- data --------------------------------------------------------------
 

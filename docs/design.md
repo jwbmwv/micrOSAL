@@ -261,8 +261,8 @@ from `configTICK_RATE_HZ`.
 
 ## Capability Flags
 
-`capabilities<Backend>` contains `static constexpr bool` flags that gate
-advanced features at compile-time:
+`capabilities<Backend>` contains `static constexpr` feature flags and resource
+limits that gate advanced features at compile time:
 
 ```cpp
 if constexpr (osal::active_capabilities::has_timed_mutex) {
@@ -270,44 +270,10 @@ if constexpr (osal::active_capabilities::has_timed_mutex) {
 }
 ```
 
-Key flags and which backends support them:
-
-| Flag | FR | ZY | TX | PX | PO | LI | BM | VX | NX | MI | CH | EM | QX | RT | IN | C1 | C2 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `has_recursive_mutex` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `has_timed_mutex` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `has_priority_inheritance` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `has_isr_semaphore` | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ |
-| `has_thread_affinity` | ✗ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
-| `has_timed_join` | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
-| `has_thread_suspend_resume` | cfg* | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_thread_local_data` | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† | emu† |
-| `has_dynamic_thread_priority` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `has_task_notification` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_stack_overflow_detection` | cfg‡ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_cpu_load_stats` | cfg§ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_wait_set` | ✗ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ |
-| `has_native_event_flags` | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ |
-| `has_native_work_queue` | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_native_condvar` | ✗ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ |
-| `has_native_memory_pool` | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ |
-| `has_native_stream_buffer` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_isr_stream_buffer` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_native_message_buffer` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_isr_message_buffer` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
-| `has_native_rwlock` | ✗ | ✗ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ |
-| `has_spinlock` | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
- | `has_barrier` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-
-FR=FreeRTOS, ZY=Zephyr, TX=ThreadX, PX=PX5, PO=POSIX, LI=Linux, BM=Bare-metal, VX=VxWorks,
-NX=NuttX, MI=Micrium, CH=ChibiOS, EM=embOS, QX=QNX, RT=RTEMS, IN=INTEGRITY,
-C1=CMSIS-RTOS, C2=CMSIS-RTOS2
-
-\* `cfg` = depends on backend configuration (`INCLUDE_vTaskSuspend == 1` for FreeRTOS).
-† `emu` = provided by the header-only `osal::thread_local_data`
-emulation (guaranteed under MicrOSAL's required feature-set baseline).
-‡ `cfg` = depends on `configCHECK_FOR_STACK_OVERFLOW > 0` (FreeRTOS).
-§ `cfg` = depends on `configGENERATE_RUN_TIME_STATS == 1` (FreeRTOS).
+The complete per-backend table, including queue item limits and timer-reclamation
+policy, is generated from the capability definitions:
+[capability_matrix.md](capability_matrix.md). Run
+`python3 scripts/capability_matrix.py --check` to verify it is current.
 
 ### Compile-time support helpers
 
@@ -461,7 +427,7 @@ Internally it is built from:
     queued thunk. After timer reclamation `valid()` is false, including when
     draining times out; retain the object and argument and retry `close()`.
     Deferred dispatch errors are returned after draining and consumed once.
-- Destruction calls `close(-1)` and invokes `std::abort()` on unsafe cleanup rather
+- Destruction calls `close(-1)` and invokes the fatal hook on unsafe cleanup rather
     than releasing callback context unsafely. Use checked close for recovery.
     A deferred dispatch error reported after safe reclamation is not fatal;
     use checked close or flush to observe work errors before destruction.
@@ -1135,9 +1101,9 @@ Serialize close/destruction of the same registration in caller code; distinct
 registrations may unregister concurrently. Completion uses condition-variable
 broadcast and each waiter rechecks its own node, not a shared semaphore permit
 that one waiter could consume on another's behalf.
-The destructor waits for normal in-flight completion, but invokes `std::abort()`
-on a primitive cleanup error instead of retrying forever or abandoning a
-referenced node. Use checked close with a finite timeout and external recovery
+The destructor waits for normal in-flight completion, but invokes the fatal
+hook on a primitive cleanup error instead of retrying forever or abandoning a
+referenced node. The default fatal hook calls `std::abort()`. Use checked close with a finite timeout and external recovery
 before destruction where required. A callback that never returns can still
 prevent normal destruction from completing. Late synchronous registrations
 need no unregister operation once their constructor returns.

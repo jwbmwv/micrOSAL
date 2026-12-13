@@ -26,9 +26,9 @@
 ///   #define OSAL_BM_IRQ_LOCK()        my_irq_save()
 ///   #define OSAL_BM_IRQ_UNLOCK(state) my_irq_restore(state)
 /// @endcode
-/// When these hooks are omitted, osal::irq_mask_guard falls back to a hosted
-/// no-op token for OSAL_BM_TEST_SELF_TICK builds and to PRIMASK save/restore
-/// on Cortex-M targets.
+/// When these hooks are omitted, the out-of-line implementation uses a hosted
+/// no-op token for OSAL_BM_TEST_SELF_TICK builds and PRIMASK save/restore on
+/// Cortex-M targets.
 ///
 /// @par SysTick integration:
 /// The user's SysTick_Handler (or equivalent) MUST call:
@@ -46,6 +46,7 @@
 #define OSAL_BAREMETAL_MAX_TASKS 8
 #endif
 #include <osal/osal.hpp>
+#include <osal/irq_mask_guard.hpp>
 
 #include <cstring>
 #include <cassert>
@@ -1068,5 +1069,43 @@ extern "C"
     // Task notification
     // ---------------------------------------------------------------------------
 #include "../common/emulated_task_notify.inl"
+
+    std::uintptr_t osal_irq_mask() noexcept
+    {
+#if defined(OSAL_BM_IRQ_LOCK)
+        return static_cast<std::uintptr_t>(OSAL_BM_IRQ_LOCK());
+#elif defined(OSAL_BM_TEST_SELF_TICK)
+        return 0U;
+#elif defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
+        std::uintptr_t state{};
+        __asm volatile("mrs %0, primask\n\t"
+                       "cpsid i"
+                       : "=r"(state)
+                       :
+                       : "memory");
+        return state;
+#else
+        return 0U;
+#endif
+    }
+
+    void osal_irq_restore(std::uintptr_t state) noexcept
+    {
+#if defined(OSAL_BM_IRQ_UNLOCK)
+#if defined(OSAL_BM_IRQ_STATE_T)
+        static_assert(sizeof(OSAL_BM_IRQ_STATE_T) <= sizeof(state),
+                      "OSAL_BM_IRQ_STATE_T must fit in std::uintptr_t for the out-of-line IRQ guard.");
+        OSAL_BM_IRQ_UNLOCK(static_cast<OSAL_BM_IRQ_STATE_T>(state));
+#else
+        OSAL_BM_IRQ_UNLOCK(state);
+#endif
+#elif defined(OSAL_BM_TEST_SELF_TICK)
+        (void)state;
+#elif defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
+        __asm volatile("msr primask, %0" : : "r"(state) : "memory");
+#else
+        (void)state;
+#endif
+    }
 
 }  // extern "C"

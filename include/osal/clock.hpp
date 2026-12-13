@@ -269,11 +269,13 @@ struct clock_utils
             return NO_WAIT;
         }
         constexpr tick_t kMax = WAIT_FOREVER - tick_t{1};
-#if !defined(OSAL_TEST_DYNAMIC_TICK_PERIOD) && \
-    (defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX) || defined(OSAL_BACKEND_BAREMETAL))
-        const auto raw_milliseconds = static_cast<std::uint64_t>(ms.count());
-        return static_cast<tick_t>((raw_milliseconds < static_cast<std::uint64_t>(kMax)) ? raw_milliseconds : kMax);
-#else
+#if !defined(OSAL_TEST_DYNAMIC_TICK_PERIOD)
+        if constexpr (active_capabilities::has_fixed_millisecond_tick_period)
+        {
+            const auto raw_milliseconds = static_cast<std::uint64_t>(ms.count());
+            return static_cast<tick_t>((raw_milliseconds < static_cast<std::uint64_t>(kMax)) ? raw_milliseconds : kMax);
+        }
+#endif
         const std::uint32_t period_us = osal_clock_tick_period_us();
         if (period_us == 0U)
         {
@@ -295,7 +297,6 @@ struct clock_utils
         }
         const std::uint64_t ticks = (milliseconds_quotient * kMicrosecondsPerMillisecond) + remainder_ticks;
         return static_cast<tick_t>((ticks < static_cast<std::uint64_t>(kMax)) ? ticks : kMax);
-#endif
     }
 
     /// @brief Converts RTOS ticks to milliseconds.

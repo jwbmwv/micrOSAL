@@ -36,6 +36,7 @@
 
 #include "backends.hpp"
 #include "clock.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "mutex.hpp"
 #include "types.hpp"
@@ -123,29 +124,58 @@ public:
 
     // ---- wait --------------------------------------------------------------
 
-    /// @brief Atomically unlock @p m and block until notified, then re-lock.
-    /// @param[in,out] m The mutex held by the calling thread; it is released
-    ///                  while waiting and reacquired before return.
-    /// @details Thread context only. The mutex and condition variable must
-    ///          remain alive for the duration of the wait.
-    void wait(mutex& m) noexcept { (void)osal_condvar_wait(&handle_, m.native_handle(), WAIT_FOREVER); }
+    /// @brief Atomically unlocks @p m and blocks until notification.
+    /// @param[in,out] m The mutex held by the calling thread; released while waiting and reacquired before return.
+    /// @return The backend wait result.
+    /// @note Thread context only; the mutex and condition variable must remain alive during the wait.
+    [[nodiscard]] result checked_wait(mutex& m) noexcept
+    {
+        return osal_condvar_wait(&handle_, m.native_handle(), WAIT_FOREVER);
+    }
+
+    /// @brief Atomically unlocks @p m and blocks until @p pred becomes true.
+    /// @tparam Predicate  A predicate satisfying @c wait_predicate.
+    /// @param[in,out] m   The mutex held by the calling thread; released while waiting and reacquired before return.
+    /// @param[in]     pred Predicate evaluated while @p m is held.
+    /// @return The first backend wait error, or success when @p pred is true.
+    /// @note Thread context only; the mutex and condition variable must remain alive during the wait.
+    template<wait_predicate Predicate>
+    [[nodiscard]] result checked_wait(mutex& m, Predicate pred) noexcept(noexcept(pred()))
+    {
+        while (!pred())
+        {
+            const result status = checked_wait(m);
+            if (!status.ok())
+            {
+                return status;
+            }
+        }
+        return ok();
+    }
+
+    /// @brief Atomically unlocks @p m and blocks until notified.
+    /// @param[in,out] m The mutex held by the calling thread; released while waiting and reacquired before return.
+    /// @details Thread context only. The mutex and condition variable must remain alive for the duration.
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_wait() to handle condition-variable wait errors.")
+    void wait(mutex& m) noexcept { detail::report_unchecked_failure("osal::condvar::wait", checked_wait(m)); }
 
     /// @brief Waits until @p pred returns true, re-checking after each wakeup.
     /// @details Provides built-in protection against spurious wakeups.
-    ///          Equivalent to: @code while (!pred()) cv.wait(m); @endcode
     /// @param[in,out] m    The mutex held by the calling thread; released while
     ///                     waiting and reacquired before return.
     /// @param[in]     pred Callable with signature @c bool(), evaluated under @p m.
     /// @tparam Predicate   A predicate satisfying @c wait_predicate.
     /// @details The condition variable and mutex must outlive the wait. Thread
-    ///          context only; a non-positive duration checks the predicate once.
-    ///          The predicate is re-evaluated after each wake.
+    ///          context only; the predicate is re-evaluated after each wake.
+    ///          Each backend wait error uses the unchecked-failure hook. If the
+    ///          hook returns, waiting continues until the predicate is true.
     template<wait_predicate Predicate>
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_wait() to handle condition-variable wait errors.")
     void wait(mutex& m, Predicate pred) noexcept(noexcept(pred()))
     {
         while (!pred())
         {
-            wait(m);
+            detail::report_unchecked_failure("osal::condvar::wait", checked_wait(m));
         }
     }
 
@@ -239,14 +269,24 @@ public:
 
     // ---- notify ------------------------------------------------------------
 
+    /// @brief Wakes one current waiter and preserves backend errors.
+    /// @return The backend notification result.
+    [[nodiscard]] result checked_notify_one() noexcept { return osal_condvar_notify_one(&handle_); }
+
     /// @brief Wake one thread waiting on this condition variable.
     /// @details May be called from thread context to notify a waiter. A
     ///          notification is not retained when no thread is waiting.
-    void notify_one() noexcept { (void)osal_condvar_notify_one(&handle_); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_notify_one() to handle notification errors.")
+    void notify_one() noexcept { detail::report_unchecked_failure("osal::condvar::notify_one", checked_notify_one()); }
+
+    /// @brief Wakes all current waiters and preserves backend errors.
+    /// @return The backend notification result.
+    [[nodiscard]] result checked_notify_all() noexcept { return osal_condvar_notify_all(&handle_); }
 
     /// @brief Wake all threads waiting on this condition variable.
     /// @details May be called from thread context to notify all current waiters.
-    void notify_all() noexcept { (void)osal_condvar_notify_all(&handle_); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_notify_all() to handle notification errors.")
+    void notify_all() noexcept { detail::report_unchecked_failure("osal::condvar::notify_all", checked_notify_all()); }
 
     // ---- query -------------------------------------------------------------
 

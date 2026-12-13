@@ -141,14 +141,7 @@ public:
     ///          reclaimable. Keep this object and its callback context alive.
     ///          True is not a promise that every close succeeds: callers must still
     ///          satisfy backend quiescence and thread/callback-context restrictions.
-#if defined(OSAL_BACKEND_THREADX) || defined(OSAL_BACKEND_PX5) || defined(OSAL_BACKEND_MICRIUM) ||          \
-    defined(OSAL_BACKEND_CHIBIOS) || defined(OSAL_BACKEND_EMBOS) || defined(OSAL_BACKEND_VXWORKS) ||        \
-    defined(OSAL_BACKEND_NUTTX) || defined(OSAL_BACKEND_CMSIS_RTOS) || defined(OSAL_BACKEND_CMSIS_RTOS2) || \
-    (defined(OSAL_BACKEND_ZEPHYR) && defined(CONFIG_SMP) && CONFIG_SMP)
-    static constexpr bool can_reclaim_after_start = false;
-#else
-    static constexpr bool can_reclaim_after_start = true;
-#endif
+    static constexpr bool can_reclaim_after_start = active_capabilities::can_reclaim_after_start;
 
     /// @brief Enforce timer support at compile time.
     /// @tparam Backend  Backend whose timer support is checked.

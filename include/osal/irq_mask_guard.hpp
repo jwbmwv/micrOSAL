@@ -4,10 +4,11 @@
 /// @details Provides osal::irq_mask_guard, a native-only draft abstraction for
 ///          very short sections that need local interrupt masking. This is not
 ///          a mutex, not a scheduler lock, and not an SMP-wide exclusion
-///          primitive. Bare-metal uses save/restore IRQ-mask hooks, Zephyr
-///          maps to irq_lock()/irq_unlock(), and FreeRTOS uses a task-context
-///          critical section. On FreeRTOS, construct this guard only from task
-///          context.
+///          primitive. The default implementation is out-of-line, avoiding
+///          RTOS SDK headers in this public header. Define
+///          @c OSAL_CFG_INLINE_IRQ_GUARD=1 to restore inline backend calls.
+///          Custom bare-metal BSP hooks always dispatch inline from this header.
+///          On FreeRTOS, construct this guard only from task context.
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
 /// @ingroup osal_irq_mask_guard
@@ -17,9 +18,17 @@
 
 #include <cstdint>
 
-#if defined(OSAL_BACKEND_ZEPHYR)
+#ifndef OSAL_CFG_INLINE_IRQ_GUARD
+#define OSAL_CFG_INLINE_IRQ_GUARD 0
+#endif
+
+#if OSAL_CFG_INLINE_IRQ_GUARD != 0 && OSAL_CFG_INLINE_IRQ_GUARD != 1
+#error "OSAL_CFG_INLINE_IRQ_GUARD must be 0 or 1."
+#endif
+
+#if OSAL_CFG_INLINE_IRQ_GUARD && defined(OSAL_BACKEND_ZEPHYR)
 #include <zephyr/kernel.h>
-#elif defined(OSAL_BACKEND_FREERTOS)
+#elif OSAL_CFG_INLINE_IRQ_GUARD && defined(OSAL_BACKEND_FREERTOS)
 #include "FreeRTOS.h"
 #include "task.h"
 #endif
@@ -44,6 +53,7 @@ namespace osal
 namespace detail
 {
 
+#if OSAL_CFG_INLINE_IRQ_GUARD || (defined(OSAL_BACKEND_BAREMETAL) && defined(OSAL_BM_IRQ_LOCK))
 #if defined(OSAL_BACKEND_ZEPHYR)
 using irq_mask_guard_state_t = unsigned int;
 
@@ -144,6 +154,27 @@ using irq_mask_guard_state_t = std::uintptr_t;
 inline void irq_mask_guard_unlock(irq_mask_guard_state_t state) noexcept
 {
     (void)state;
+}
+#endif
+#else
+using irq_mask_guard_state_t = std::uintptr_t;
+
+OSAL_DETAIL_C_LINKAGE_WARNING_DISABLE
+extern "C"
+{
+    std::uintptr_t osal_irq_mask() noexcept;
+    void           osal_irq_restore(std::uintptr_t state) noexcept;
+}
+OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
+
+[[nodiscard]] inline irq_mask_guard_state_t irq_mask_guard_lock() noexcept
+{
+    return osal_irq_mask();
+}
+
+inline void irq_mask_guard_unlock(irq_mask_guard_state_t state) noexcept
+{
+    osal_irq_restore(state);
 }
 #endif
 

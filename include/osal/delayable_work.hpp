@@ -19,6 +19,7 @@
 #pragma once
 
 #include "error.hpp"
+#include "detail/failure_policy.hpp"
 #include "mutex.hpp"
 #include "thread.hpp"
 #include "timer.hpp"
@@ -28,7 +29,6 @@
 #include "detail/atomic_compat.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 
 namespace osal
 {
@@ -91,7 +91,7 @@ public:
         const result closed = close(milliseconds{-1});
         if (!closed.ok() && (timer_.valid() || pending()))
         {
-            std::abort();
+            detail::fatal("osal::delayable_work destructor could not safely close its timer");
         }
     }
 

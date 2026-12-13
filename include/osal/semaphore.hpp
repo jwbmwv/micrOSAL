@@ -22,6 +22,7 @@
 #include "backends.hpp"
 #include "clock.hpp"
 #include "error.hpp"
+#include "detail/failure_policy.hpp"
 #include "diagnostics.hpp"
 #include "types.hpp"
 #include <cstdint>
@@ -197,6 +198,21 @@ public:
         return status;
     }
 
+    /// @brief Gives a permit from ISR context and preserves backend errors.
+    /// @retval error_code::not_initialized  The semaphore is invalid.
+    /// @return Otherwise the backend ISR give result.
+    /// @note ISR-safe only when the active backend advertises ISR semaphore support.
+    [[nodiscard]] result checked_isr_give() noexcept
+    {
+        const result status = valid_ ? osal_semaphore_give_isr(&handle_) : result{error_code::not_initialized};
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.attempt(status);
+            diagnostics(diagnostic_resource::semaphore).attempt(status);
+        }
+        return status;
+    }
+
     /// @brief Takes a permit; negative timeout means an indefinite wait.
     /// @details Zero never blocks. Positive timeouts require timed-semaphore
     ///          support; otherwise not_supported is returned without waiting.
@@ -253,7 +269,8 @@ public:
     /// @note   Not ISR-safe — use isr_give() from interrupt context.
     /// @complexity O(1)
     /// @blocking   Never.
-    void give() noexcept { (void)checked_give(); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_give() to handle semaphore errors.")
+    void give() noexcept { detail::report_unchecked_failure("osal::semaphore::give", checked_give()); }
 
     /// @brief Attempts to give without blocking; returns false on overflow.
     /// @return True if a permit was given; false on overflow, invalid state, or another backend error.
@@ -269,7 +286,8 @@ public:
     ///          calling from an ISR.
     /// @complexity O(1)
     /// @blocking   Never.
-    void isr_give() noexcept { (void)osal_semaphore_give_isr(&handle_); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_isr_give() to handle ISR semaphore errors.")
+    void isr_give() noexcept { detail::report_unchecked_failure("osal::semaphore::isr_give", checked_isr_give()); }
 
     // ---- take (wait) -------------------------------------------------------
 
@@ -277,7 +295,8 @@ public:
     /// @note   Not ISR-safe.
     /// @complexity O(1)
     /// @blocking   Potentially blocking.
-    void take() noexcept { (void)checked_take(); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_take() to handle semaphore errors.")
+    void take() noexcept { detail::report_unchecked_failure("osal::semaphore::take", checked_take()); }
 
     /// @brief Attempts to take without blocking.
     /// @return true if a permit was available; false otherwise.

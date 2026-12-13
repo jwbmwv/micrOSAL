@@ -28,6 +28,7 @@
 #include "semphr.h"
 #include "timers.h"
 
+#include <osal/irq_mask_guard.hpp>
 #include <osal/osal.hpp>
 
 #include <cstdint>

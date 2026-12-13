@@ -132,7 +132,7 @@ public:
             return error_code::invalid_argument;
         }
 
-        cv_.notify_all();
+        detail::report_unchecked_failure("osal::condvar::notify_all", cv_.checked_notify_all());
         return ok();
     }
 
@@ -194,7 +194,9 @@ public:
     /// @retval error_code::timeout          The wait expired.
     /// @details A successful wait clears the slot's pending bit before it
     ///          returns. The value is copied to @p value_out before applying
-    ///          @p clear_on_exit. Thread context only.
+    ///          @p clear_on_exit. An indefinite wait reports backend wait errors
+    ///          through the unchecked-failure hook and retries until pending.
+    ///          Thread context only.
     result wait(std::size_t index, milliseconds timeout = milliseconds{-1}, std::uint32_t* value_out = nullptr,
                 std::uint32_t clear_on_entry = 0U, std::uint32_t clear_on_exit = 0xFFFFFFFFU) const noexcept
     {
@@ -207,8 +209,8 @@ public:
             return error_code::invalid_argument;
         }
 
-        mtx_.lock();
-        auto& slot = slots_[index];
+        mutex::lock_guard lock{mtx_};
+        auto&             slot = slots_[index];
 
         slot.value &= ~clear_on_entry;
 
@@ -217,11 +219,13 @@ public:
         {
             if (timeout.count() < 0)
             {
-                cv_.wait(mtx_, pred);
+                while (!pred())
+                {
+                    detail::report_unchecked_failure("osal::condvar::wait", cv_.checked_wait(mtx_));
+                }
             }
             else if (!cv_.wait_for(mtx_, timeout, pred))
             {
-                mtx_.unlock();
                 return error_code::timeout;
             }
         }
@@ -233,7 +237,6 @@ public:
 
         slot.value &= ~clear_on_exit;
         slot.pending = false;
-        mtx_.unlock();
         return ok();
     }
 

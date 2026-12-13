@@ -150,21 +150,38 @@ EOF
 echo "Cortex-M4 primitive sizes encoded in report_object_size<Tag, N> symbols:"
 "$ARM_NM" -C "$TMP_DIR/footprint.o" | grep 'report_object_size<' | sort -u
 
+# The umbrella header must not pull in SDK headers; only opt-in inline IRQ
+# guards (OSAL_CFG_INLINE_IRQ_GUARD=1) may require them.
 for backend_header in FreeRTOS.h zephyr/kernel.h; do
     case "$backend_header" in
         FreeRTOS.h) backend=FREERTOS ;;
         zephyr/kernel.h) backend=ZEPHYR ;;
     esac
-    if printf '#include <osal/osal.hpp>\n' |
+    if ! printf '#include <osal/osal.hpp>\n' |
         "$CLANGXX" -std=c++20 "-DOSAL_BACKEND_$backend" -I"$ROOT/include" \
             -x c++ - -fsyntax-only >"$TMP_DIR/header.log" 2>&1; then
-        echo "ERROR: $backend umbrella header compiled without its SDK; update this probe after the header isolation fix." >&2
-        exit 1
-    fi
-    if ! grep -Fq "$backend_header" "$TMP_DIR/header.log"; then
         cat "$TMP_DIR/header.log" >&2
-        echo "ERROR: $backend umbrella failed for an unexpected reason." >&2
+        echo "ERROR: $backend umbrella header requires its SDK; SDK headers must stay isolated in backend sources." >&2
         exit 1
     fi
-    echo "$backend baseline: umbrella header requires $backend_header."
+    echo "$backend baseline: umbrella header compiles without $backend_header."
+    if ! printf '#include <osal/irq_mask_guard.hpp>\n' |
+        "$CLANGXX" -std=c++20 "-DOSAL_BACKEND_$backend" -I"$ROOT/include" \
+            -x c++ - -fsyntax-only >"$TMP_DIR/irq_guard.log" 2>&1; then
+        cat "$TMP_DIR/irq_guard.log" >&2
+        echo "ERROR: $backend IRQ guard header requires its SDK by default." >&2
+        exit 1
+    fi
+    if printf '#include <osal/irq_mask_guard.hpp>\n' |
+        "$CLANGXX" -std=c++20 "-DOSAL_BACKEND_$backend" -DOSAL_CFG_INLINE_IRQ_GUARD=1 -I"$ROOT/include" \
+            -x c++ - -fsyntax-only >"$TMP_DIR/inline_guard.log" 2>&1; then
+        echo "ERROR: $backend inline IRQ guard compiled without its SDK." >&2
+        exit 1
+    fi
+    if ! grep -Fq "$backend_header" "$TMP_DIR/inline_guard.log"; then
+        cat "$TMP_DIR/inline_guard.log" >&2
+        echo "ERROR: $backend inline IRQ guard failed for an unexpected reason." >&2
+        exit 1
+    fi
+    echo "$backend baseline: inline IRQ guard requires $backend_header."
 done

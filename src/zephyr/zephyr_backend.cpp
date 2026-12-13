@@ -1648,4 +1648,14 @@ extern "C"
     // ---------------------------------------------------------------------------
 #include "../common/emulated_task_notify.inl"
 
+    std::uintptr_t osal_irq_mask() noexcept
+    {
+        return static_cast<std::uintptr_t>(irq_lock());
+    }
+
+    void osal_irq_restore(std::uintptr_t state) noexcept
+    {
+        irq_unlock(static_cast<unsigned int>(state));
+    }
+
 }  // extern "C"

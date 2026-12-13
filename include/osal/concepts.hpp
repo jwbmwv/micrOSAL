@@ -74,6 +74,12 @@ concept backend_capabilities_spec = backend_tag<Backend> && requires {
     { capabilities<Backend>::has_timer } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_periodic_timer } -> std::convertible_to<bool>;
     { capabilities<Backend>::timer_callbacks_may_run_in_isr } -> std::convertible_to<bool>;
+    { capabilities<Backend>::can_reclaim_after_start } -> std::convertible_to<bool>;
+    { capabilities<Backend>::queue_max_item_bytes } -> std::convertible_to<std::size_t>;
+    { capabilities<Backend>::supports_explicit_mutex_protocol_none } -> std::convertible_to<bool>;
+    { capabilities<Backend>::has_priority_ceiling } -> std::convertible_to<bool>;
+    { capabilities<Backend>::has_robust_mutex } -> std::convertible_to<bool>;
+    { capabilities<Backend>::has_fixed_millisecond_tick_period } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_native_event_flags } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_isr_event_flags } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_timed_event_flags } -> std::convertible_to<bool>;
@@ -186,6 +192,11 @@ concept delayable_work_backend =
 /// @brief Queue/mailbox element type accepted by the backend C ABI.
 template<typename T>
 concept queue_element = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>;
+
+/// @brief True when @p T can be transported by a queue on @p Backend.
+template<typename T, typename Backend>
+concept queue_element_for_backend =
+    queue_element<T> && backend_tag<Backend> && (sizeof(T) <= capabilities<Backend>::queue_max_item_bytes);
 
 /// @brief Ring-buffer element type with explicit fixed-storage construction rules.
 template<typename T>

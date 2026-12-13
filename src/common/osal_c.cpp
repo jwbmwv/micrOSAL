@@ -20,9 +20,46 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
+#include <cassert>
+#include <cstdlib>
+#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX) || defined(OSAL_BACKEND_RTEMS) || \
+    defined(OSAL_BACKEND_INTEGRITY)
 #include "posix/posix_mutex_policy.hpp"
 #endif
+
+#if defined(OSAL_CFG_CUSTOM_FAILURE_HOOKS) && OSAL_CFG_CUSTOM_FAILURE_HOOKS
+#define OSAL_DETAIL_WEAK
+#elif defined(__GNUC__) || defined(__clang__)
+#define OSAL_DETAIL_WEAK __attribute__((weak))
+#elif defined(__ICCARM__) || defined(__IAR_SYSTEMS_ICC__)
+#define OSAL_DETAIL_WEAK __weak
+#else
+#define OSAL_DETAIL_WEAK
+#endif
+
+namespace osal::detail
+{
+
+#if !defined(OSAL_CFG_CUSTOM_FAILURE_HOOKS) || !OSAL_CFG_CUSTOM_FAILURE_HOOKS
+extern "C" OSAL_DETAIL_WEAK void osal_on_unchecked_failure(const char* operation, error_code code) noexcept
+{
+    (void)operation;
+    (void)code;
+#ifndef NDEBUG
+    assert(false && "unchecked OSAL operation failed");
+#endif
+}
+
+extern "C" OSAL_DETAIL_WEAK void osal_on_fatal(const char* reason) noexcept
+{
+    (void)reason;
+    std::abort();
+}
+#endif
+
+}  // namespace osal::detail
+
+#undef OSAL_DETAIL_WEAK
 
 extern "C" osal::result osal_mutex_create_config(osal::active_traits::mutex_handle_t* handle,
                                                  const osal::mutex_config*            config) noexcept
@@ -38,18 +75,16 @@ extern "C" osal::result osal_mutex_create_config(osal::active_traits::mutex_hand
     {
         return osal::error_code::already_exists;
     }
-#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
-    return osal::detail::create_pthread_mutex(handle, *config);
-#else
-    bool protocol_supported = config->protocol == osal::mutex_protocol::native_default;
-#if defined(OSAL_BACKEND_FREERTOS) || defined(OSAL_BACKEND_ZEPHYR)
-    protocol_supported = protocol_supported || (config->protocol == osal::mutex_protocol::priority_inheritance &&
-                                                osal::active_capabilities::has_priority_inheritance);
-#endif
-    if (!protocol_supported || config->robustness != osal::mutex_robustness::non_robust)
+    // Capabilities are the single source of truth for what a backend can honor.
+    if (!osal::mutex::supports_protocol(config->protocol) ||
+        (config->robustness == osal::mutex_robustness::robust && !osal::mutex::supports_robustness))
     {
         return osal::error_code::not_supported;
     }
+#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX) || defined(OSAL_BACKEND_RTEMS) || \
+    defined(OSAL_BACKEND_INTEGRITY)
+    return osal::detail::create_pthread_mutex(handle, *config);
+#else
     return osal_mutex_create(handle, config->type == osal::mutex_type::recursive);
 #endif
 }
