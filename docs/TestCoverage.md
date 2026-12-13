@@ -1,7 +1,8 @@
 # MicrOSAL — Test Coverage
 
 This document catalogues what is and is not tested. It is updated manually
-whenever new tests are added. Five independent test suites exist:
+whenever tests or CI configurations change. The repository has these suites
+and target checks:
 
 - **Hosted/doctest suite** — core primitive and bus test binaries built with CMake, run via CTest; this includes the
   three bus/pubsub executables under `tests/bus/` and is used in CI for Linux, POSIX, Bare-metal,
@@ -18,6 +19,12 @@ whenever new tests are added. Five independent test suites exist:
 - **Zephyr/ztest suite** — `tests/zephyr/src/main.cpp` and `portable_features.cpp`, built with Twister or `west build`;
   targets the Zephyr backend on `native_sim` (Linux process) and `nrf52840dk/nrf52840`
   (Renode SoC simulation).
+- **Zephyr Cortex-M0+ compile check** — a minimal app under
+  `tests/zephyr_m0plus/` is built for `nucleo_l073rz` on Zephyr v4.5.0. This
+  catches target/compiler and link regressions but does not execute on hardware
+  or a simulator.
+- **Bus add-on suite** — the three `tests/bus/` binaries also run in the hosted
+  Linux matrix and the independent `bus-test` CI job.
 
 ---
 
@@ -142,7 +149,7 @@ environment directly.
 - **Hardware:** none of these host/simulator results is physical-board,
   real-ISR, SMP, or hard-real-time sign-off.
 
-Ten configurations are covered by automated builds or runtime suites:
+Eleven configurations are covered by automated builds or runtime suites:
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
@@ -156,6 +163,7 @@ Ten configurations are covered by automated builds or runtime suites:
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
 | Zephyr (`native_sim`) | west build / Twister (ztest) | Native Linux process | ✅ 119/119 locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; last published 79/79 Renode result predates current suite additions |
+| Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
 
 GitHub-hosted CI does not attempt to build these external-integration backends
@@ -164,6 +172,22 @@ available on Ubuntu runners. Their integration contracts are still documented,
 but validating them requires the corresponding integration environments. Some
 of these backends are open source upstream; the current gap is environment
 availability, not licensing alone.
+
+### Simulator options evaluated
+
+- **ChibiOS Linux simulator:** a possible hosted route, but the current backend
+  directly consumes ChibiOS kernel APIs from `<ch.h>` and the repository has no
+  pinned ChibiOS simulator/test application. Defer a CI lane until the kernel,
+  simulator port, configuration, and test harness can be reproduced from a
+  clean runner.
+- **CMSIS-RTOS2 with RTX5 on QEMU:** a possible target, but the current backend
+  consumes `cmsis_os2.h` and there is no pinned CMSIS/RTX5 package, board
+  startup/linker configuration, or QEMU application in the repository. A CPU
+  emulator alone would not validate that OS integration. Defer until that
+  complete build-and-run environment is reproducible.
+- **Cortex-M0+:** Zephyr v4.5.0 supports the `nucleo_l073rz` target, but this
+  phase only builds and links a minimal app. No compatible simulator is
+  currently configured here, so this is compile evidence only.
 
 Hosted bare-metal validation uses a test-only single-process helper that drives
 the bare-metal tick source and cooperative contexts for the doctest binaries.

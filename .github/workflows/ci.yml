@@ -27,6 +27,29 @@ jobs:
       - name: Check formatting
         run: CLANG_FORMAT=clang-format-18 ./scripts/format.sh --check
 
+  bus-test:
+    name: Optional Bus add-on tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure hosted Bus test slice
+        run: |
+          cmake -B build-bus \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+            -DOSAL_BACKEND=LINUX \
+            -DOSAL_BUILD_TESTS=ON
+      - name: Build Bus tests
+        run: >-
+          cmake --build build-bus --parallel --target
+          test_osal_signal_lcd
+          test_osal_signal_premium
+          test_osal_signal_backends
+      - name: Run Bus tests
+        run: >-
+          ctest --test-dir build-bus --output-on-failure --timeout 60
+          -R '^test_osal_signal_(lcd|premium|backends)$'
+
   portability-contracts:
     name: Public header and configuration baselines
     runs-on: ubuntu-24.04
@@ -404,7 +427,7 @@ jobs:
   #   because Renode provides an equal or better fidelity/CI speed ratio.
   # -------------------------------------------------------------------
   zephyr-test:
-    name: "Zephyr ztest (${{ matrix.zephyr_version }} / ${{ matrix.board }})"
+    name: "Zephyr validation (${{ matrix.zephyr_version }} / ${{ matrix.board }})"
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -433,6 +456,13 @@ jobs:
             board: nrf52840dk/nrf52840
             runner: renode
             renode_version: "1.16.1"
+
+          # ---- Cortex-M0+ compile/link contract (no simulator available) ---
+          - zephyr_version: "v4.5.0"
+            zephyr_sdk_version: "1.0.1"
+            board: nucleo_l073rz
+            runner: build-only
+            renode_version: ""
 
     steps:
       - uses: actions/checkout@v5
@@ -497,6 +527,18 @@ jobs:
             echo "::error::Zephyr ztest failed on native_sim"
             exit 1
           }
+
+      # ---- Cortex-M0+ compile/link check ------------------------------------
+      - name: "Build only (Cortex-M0+)"
+        if: matrix.runner == 'build-only'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          SDK_DIR="zephyr-sdk-${{ matrix.zephyr_sdk_version }}"
+          export ZEPHYR_SDK_INSTALL_DIR="$(pwd)/${SDK_DIR}"
+          west build -b "${{ matrix.board }}" \
+            modules/lib/microsal/tests/zephyr_m0plus \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
 
       # ---- Renode boards: build + run directly via Renode -------------------
       - name: "Build & run via Renode (${{ matrix.board }})"

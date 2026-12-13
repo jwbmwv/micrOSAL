@@ -61,6 +61,7 @@ If behavior changed, describe migration impact.
 - [ ] I added tests that prove the behavior or explain why tests are not applicable
 - [ ] I updated documentation where necessary
 - [ ] I considered relevant backend capability and ISR behavior
+- [ ] A human reviewer reviewed AI-assisted/generated changes and validation evidence; identify the reviewer in Validation.
 
 ## Definition of Done
 
@@ -80,5 +81,6 @@ List the commands or target environments used to validate the change.
 
 Include exact commands and backend/config context.
 If any required validation was skipped, include reason and risk statement.
+Record the human reviewer's name/handle and the scope/evidence reviewed.
 
 Reference checklist: `docs/CI_PREMERGE_CHECKLIST.md`

@@ -117,6 +117,16 @@ must supply the stack storage and supported lifecycle required by their backend.
 | `clock.hpp` | Free functions | `osal_clock_monotonic_ms`, `_ticks`, `_tick_period_us` |
 | `osal_c.h` | C API | Pure-C wrappers for core primitives plus notification and delayable_work; mailbox via `queue` capacity 1 |
 
+### Optional add-on: Bus and Signals
+
+The typed bus/pub-sub layer in `osal/bus/` is an optional header-only add-on,
+not part of the core `osal.hpp` umbrella. Include its specific headers only
+when an application needs channels, topics, registries, or premium pub/sub
+features. Its independent hosted test gate is `bus-test`; this does not change
+the core primitive API or introduce backend ABI hooks. The current decision is
+to keep it in this repository as an optional add-on rather than split it into a
+separate package.
+
 Mailbox support is backend-universal: `osal::mailbox<T>` is a thin
 `osal::queue<T, 1>` adapter, so any backend that implements queue semantics
 supports mailbox automatically. ChibiOS already routes its queue backend
@@ -335,6 +345,7 @@ toolchain and core support them.
 | NuttX (`sim/nsh`) | printf framework | NuttX sim on x86-64 Linux | ✅ 30/30 last recorded rerun |
 | Zephyr (`native_sim`) | west build / Twister / ztest | Native process | ✅ 119/119 cases locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
 | Zephyr (`nrf52840dk`) | west build / Twister / ztest | Renode | ⚠️ CI targets v3.7.0 LTS and v4.5.0; the latest published Renode pass predates current suite additions |
+| Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only; no board or simulator run | CI checks that the backend and a minimal app build for ARMv6-M |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or non-hosted integration | External SDK, BSP, simulator, or non-Ubuntu toolchain/environment required | Documented, not GitHub-hosted CI-built |
 
 Several backends intentionally remain out of GitHub-hosted CI because their
@@ -353,6 +364,15 @@ required C++20/C++23 runs.
 
 See [`docs/TestCoverage.md`](docs/TestCoverage.md) for the full primitive
 coverage matrix and gap analysis.
+
+### 1.0 readiness
+
+Before declaring a 1.0 release, the project will publish an API/ABI stability
+policy, distinguish documented backends from those validated against a real SDK
+or simulator, and retain a human-review record for AI-assisted changes and
+their validation evidence. These are release criteria, not claims that all
+backends or changes already have that evidence; see the
+[release contract](docs/RELEASE_CONTRACT.md#readiness-criteria-for-10).
 
 ---
 
