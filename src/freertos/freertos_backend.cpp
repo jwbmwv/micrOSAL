@@ -1858,6 +1858,21 @@ extern "C"
         return (rc == pdTRUE) ? osal::ok() : osal::error_code::timeout;
     }
 
+    std::uintptr_t osal_irq_mask() noexcept
+    {
+#if defined(OSAL_FREERTOS_IS_IN_ISR)
+        configASSERT(!OSAL_FREERTOS_IS_IN_ISR());
+#endif
+        taskENTER_CRITICAL();
+        return 0U;
+    }
+
+    void osal_irq_restore(std::uintptr_t state) noexcept
+    {
+        (void)state;
+        taskEXIT_CRITICAL();
+    }
+
 }  // extern "C"
 
 // ms_to_ticks is now inline via clock_utils in clock.hpp — no per-class definitions needed.

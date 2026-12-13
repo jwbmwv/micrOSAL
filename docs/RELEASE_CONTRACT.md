@@ -27,10 +27,42 @@ storage and makes the C diagnostics read API return `OSAL_NOT_SUPPORTED`.
 
 Version `0.1.2` added checked `delayable_work::close(timeout)` and hardened
 destructor failure handling. Delayed-work and stop-callback destructors now
-invoke `std::abort()` when checked cleanup cannot establish safe lifetime; use
-explicit close and retain object/context storage on failure when recovery is
-required. These changes add
-no backend ABI hooks or public wrapper data members.
+invoke the fatal failure hook when checked cleanup cannot establish safe
+lifetime; its default implementation calls `std::abort()`. Use explicit close
+and retain object/context storage on failure when recovery is required.
+
+### Unchecked failures and fatal hooks
+
+Legacy void operations remain source-compatible, but failures are reported
+through `osal::detail::osal_on_unchecked_failure(operation, error_code)`.
+The default hook asserts in debug builds and does nothing in release builds.
+Integrators may provide a strong replacement; it must be safe in the calling
+context, including ISR context for `semaphore::isr_give()`. On toolchains
+without weak-symbol support, define `OSAL_CFG_CUSTOM_FAILURE_HOOKS=1` when
+building MicrOSAL and provide both hook definitions. Define
+`OSAL_CFG_WARN_UNCHECKED=1` to deprecate the void forms and direct callers to
+checked alternatives (`checked_lock`, `checked_unlock`, `checked_give`,
+`checked_isr_give`, `checked_take`, `checked_wait`,
+`checked_notify_one`, and `checked_notify_all`).
+
+Unrecoverable destructor failures call `osal::detail::osal_on_fatal(reason)`.
+Its default implementation aborts, and the caller still aborts if an override
+returns. This preserves the existing fail-fast behavior while allowing
+integrators to record fatal context.
+
+### Capability and header boundaries
+
+Queue item limits are compile-time constraints: CMSIS-RTOS v1 supports items up
+to 32 bits; ThreadX and PX5 support items up to 16 32-bit words. Other backends
+do not add a queue item-size limit. The current capability values are published
+in [`capability_matrix.md`](capability_matrix.md) and checked by
+`python3 scripts/capability_matrix.py --check`.
+
+The `osal.hpp` umbrella omits `irq_mask_guard.hpp`; include that header
+explicitly when using the optional guard. Its default implementation calls
+out-of-line backend hooks and does not include RTOS SDK headers. Define
+`OSAL_CFG_INLINE_IRQ_GUARD=1` to select the previous inline implementation;
+that mode requires the relevant backend SDK headers at the include site.
 
 ## Language and Configuration
 

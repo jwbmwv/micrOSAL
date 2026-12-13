@@ -18,6 +18,7 @@
 #include <zephyr/kernel.h>
 #include <osal/bus/osal_bus.hpp>
 #include <osal/bus/osal_signal_premium.hpp>
+#include <osal/irq_mask_guard.hpp>
 #include <osal/osal.hpp>
 #include <atomic>
 #include <cstring>

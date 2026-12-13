@@ -117,18 +117,13 @@ namespace osal
 /// @tparam T  Message type. Must satisfy @c osal::queue_element.
 /// @tparam N  Maximum number of items (queue depth).
 template<queue_element T, queue_depth_t N>
-    requires valid_queue_depth<N>
+    requires valid_queue_depth<N> && queue_element_for_backend<T, active_backend>
 class queue
 {
 public:
     // ---- types -------------------------------------------------------------
     using value_type                        = T;
     static constexpr queue_depth_t capacity = N;
-
-#if defined(OSAL_BACKEND_CMSIS_RTOS)
-    static_assert(sizeof(T) <= sizeof(std::uint32_t),
-                  "CMSIS-RTOS v1 queues transport values of at most 32 bits; use a handle or a smaller payload.");
-#endif
 
     // ---- construction / destruction ----------------------------------------
 

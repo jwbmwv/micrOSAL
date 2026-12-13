@@ -4,6 +4,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include <osal/irq_mask_guard.hpp>
 #include <osal/osal.hpp>
 
 static_assert(osal::irq_mask_guard::is_supported ==

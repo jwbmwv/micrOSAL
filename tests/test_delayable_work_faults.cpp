@@ -30,7 +30,20 @@ osal::active_traits::timer_handle_t* stub_timer     = nullptr;
 std::atomic<bool>                    observe_receive{false};
 std::atomic<bool>                    receive_entered{false};
 std::atomic<bool>                    release_receive{false};
+std::atomic<bool>                    exit_from_fatal_hook{false};
 }  // namespace
+
+namespace osal::detail
+{
+extern "C" void osal_on_fatal(const char* reason) noexcept
+{
+    if (exit_from_fatal_hook.load())
+    {
+        _exit(std::strcmp(reason, "osal::delayable_work destructor could not safely close its timer") == 0 ? 42 : 43);
+    }
+    std::abort();
+}
+}  // namespace osal::detail
 
 extern "C" std::int64_t osal_test_real_clock_monotonic_ms() noexcept asm("__real_osal_clock_monotonic_ms");
 extern "C" std::int64_t osal_test_wrap_clock_monotonic_ms() noexcept asm("__wrap_osal_clock_monotonic_ms");
@@ -243,6 +256,40 @@ TEST_CASE("delayable_work: destructor aborts instead of abandoning a failed time
     REQUIRE(waitpid(child, &status, 0) == child);
     REQUIRE(WIFSIGNALED(status));
     CHECK(WTERMSIG(status) == SIGABRT);
+}
+
+TEST_CASE("delayable_work: fatal hook runs before the destructor abort fallback")
+{
+    const auto child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+    {
+        const rlimit no_core{0, 0};
+        if (setrlimit(RLIMIT_CORE, &no_core) != 0)
+        {
+            _exit(2);
+        }
+        alarm(3U);
+        osal::work_queue queue{nullptr, 0U};
+        if (!queue.valid())
+        {
+            _exit(2);
+        }
+        {
+            osal::delayable_work work{queue, +[](void*) {}};
+            if (!work.valid())
+            {
+                _exit(2);
+            }
+            fail_destroy = true;
+            exit_from_fatal_hook.store(true);
+        }
+        _exit(1);
+    }
+    int status = 0;
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 42);
 }
 
 TEST_CASE("delayable_work: destructor waits for an executing callback before releasing member storage")

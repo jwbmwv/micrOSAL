@@ -650,6 +650,11 @@ default on Cortex-M builds (PRIMASK save/restore) and on hosted
 targets without custom hooks, `osal::irq_mask_guard::is_supported` remains
 `false`.
 
+Include `<osal/irq_mask_guard.hpp>` explicitly; the `osal.hpp` umbrella omits
+this optional helper. Its default implementation uses out-of-line backend
+hooks. `OSAL_CFG_INLINE_IRQ_GUARD=1` restores the inline implementation and
+requires the corresponding RTOS SDK headers at the inclusion site.
+
 Example integration for a target BSP wrapper header:
 
 ```cpp

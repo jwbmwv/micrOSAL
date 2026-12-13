@@ -20,9 +20,45 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cassert>
+#include <cstdlib>
 #if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
 #include "posix/posix_mutex_policy.hpp"
 #endif
+
+#if defined(OSAL_CFG_CUSTOM_FAILURE_HOOKS) && OSAL_CFG_CUSTOM_FAILURE_HOOKS
+#define OSAL_DETAIL_WEAK
+#elif defined(__GNUC__) || defined(__clang__)
+#define OSAL_DETAIL_WEAK __attribute__((weak))
+#elif defined(__ICCARM__) || defined(__IAR_SYSTEMS_ICC__)
+#define OSAL_DETAIL_WEAK __weak
+#else
+#define OSAL_DETAIL_WEAK
+#endif
+
+namespace osal::detail
+{
+
+#if !defined(OSAL_CFG_CUSTOM_FAILURE_HOOKS) || !OSAL_CFG_CUSTOM_FAILURE_HOOKS
+extern "C" OSAL_DETAIL_WEAK void osal_on_unchecked_failure(const char* operation, error_code code) noexcept
+{
+    (void)operation;
+    (void)code;
+#ifndef NDEBUG
+    assert(false && "unchecked OSAL operation failed");
+#endif
+}
+
+extern "C" OSAL_DETAIL_WEAK void osal_on_fatal(const char* reason) noexcept
+{
+    (void)reason;
+    std::abort();
+}
+#endif
+
+}  // namespace osal::detail
+
+#undef OSAL_DETAIL_WEAK
 
 extern "C" osal::result osal_mutex_create_config(osal::active_traits::mutex_handle_t* handle,
                                                  const osal::mutex_config*            config) noexcept

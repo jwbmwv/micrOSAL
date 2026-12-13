@@ -21,7 +21,9 @@
 /// @ingroup osal_core
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace osal
 {
@@ -102,6 +104,118 @@ struct backend_cmsis_rtos
 struct backend_cmsis_rtos2
 {
 };
+
+namespace detail
+{
+
+struct default_capability_extensions
+{
+    /// @brief Timer storage can be reclaimed after start has been attempted.
+    static constexpr bool can_reclaim_after_start = true;
+    /// @brief Largest queue item supported at compile time, in bytes.
+    static constexpr std::size_t queue_max_item_bytes = std::numeric_limits<std::size_t>::max();
+    /// @brief Backend accepts an explicit no-priority-inheritance mutex policy.
+    static constexpr bool supports_explicit_mutex_protocol_none = false;
+    /// @brief Backend supports priority-ceiling mutexes.
+    static constexpr bool has_priority_ceiling = false;
+    /// @brief Backend supports robust mutex ownership recovery.
+    static constexpr bool has_robust_mutex = false;
+    /// @brief Backend tick period is fixed at one millisecond.
+    static constexpr bool has_fixed_millisecond_tick_period = false;
+};
+
+template<typename Backend>
+struct capability_extensions : default_capability_extensions
+{
+};
+
+template<>
+struct capability_extensions<backend_zephyr> : default_capability_extensions
+{
+#if defined(CONFIG_SMP) && CONFIG_SMP
+    static constexpr bool can_reclaim_after_start = false;
+#else
+    static constexpr bool can_reclaim_after_start = true;
+#endif
+    static constexpr std::size_t queue_max_item_bytes = std::numeric_limits<std::size_t>::max();
+};
+
+template<>
+struct capability_extensions<backend_threadx> : default_capability_extensions
+{
+    static constexpr bool        can_reclaim_after_start = false;
+    static constexpr std::size_t queue_max_item_bytes    = 16U * sizeof(std::uint32_t);
+};
+
+template<>
+struct capability_extensions<backend_px5> : capability_extensions<backend_threadx>
+{
+};
+
+template<>
+struct capability_extensions<backend_vxworks> : default_capability_extensions
+{
+    static constexpr bool        can_reclaim_after_start = false;
+    static constexpr std::size_t queue_max_item_bytes    = std::numeric_limits<std::size_t>::max();
+};
+
+template<>
+struct capability_extensions<backend_nuttx> : capability_extensions<backend_vxworks>
+{
+};
+
+template<>
+struct capability_extensions<backend_micrium> : capability_extensions<backend_vxworks>
+{
+};
+
+template<>
+struct capability_extensions<backend_chibios> : capability_extensions<backend_vxworks>
+{
+};
+
+template<>
+struct capability_extensions<backend_embos> : capability_extensions<backend_vxworks>
+{
+};
+
+template<>
+struct capability_extensions<backend_cmsis_rtos> : default_capability_extensions
+{
+    static constexpr bool        can_reclaim_after_start = false;
+    static constexpr std::size_t queue_max_item_bytes    = sizeof(std::uint32_t);
+};
+
+template<>
+struct capability_extensions<backend_cmsis_rtos2> : capability_extensions<backend_vxworks>
+{
+};
+
+template<>
+struct capability_extensions<backend_posix> : default_capability_extensions
+{
+    static constexpr bool supports_explicit_mutex_protocol_none = true;
+    static constexpr bool has_priority_ceiling                  = true;
+#if defined(__linux__)
+    static constexpr bool has_robust_mutex = true;
+#else
+    static constexpr bool has_robust_mutex = false;
+#endif
+    static constexpr bool has_fixed_millisecond_tick_period = true;
+};
+
+template<>
+struct capability_extensions<backend_linux> : capability_extensions<backend_posix>
+{
+};
+
+template<>
+struct capability_extensions<backend_baremetal> : default_capability_extensions
+{
+    static constexpr bool has_fixed_millisecond_tick_period = true;
+};
+
+}  // namespace detail
 
 // ---------------------------------------------------------------------------
 // Native thread-local data capability trait
@@ -407,10 +521,11 @@ struct high_resolution_clock_capability<backend_linux>
 
 /// @brief Compile-time capability descriptor for an OSAL backend.
 /// @tparam Backend  One of the osal::backend_* tag types.
-/// @details All fields are @c static constexpr bool.  Un-specialised backends
-///          have all features disabled; specialisations opt-in below.
+/// @details Capability flags and limits are @c static constexpr values.
+///          Un-specialised backends have all features disabled; specialisations
+///          opt in below.
 template<typename Backend>
-struct capabilities
+struct capabilities : detail::capability_extensions<Backend>
 {
     // ----- mutex -----------------------------------------------------------
     /// @brief Backend provides native recursive mutex (no emulation needed).
@@ -521,7 +636,7 @@ struct capabilities
 
 /// @brief FreeRTOS capability flags.
 template<>
-struct capabilities<backend_freertos>
+struct capabilities<backend_freertos> : detail::capability_extensions<backend_freertos>
 {
     static constexpr bool has_recursive_mutex      = true;
     static constexpr bool has_timed_mutex          = true;
@@ -575,7 +690,7 @@ struct capabilities<backend_freertos>
 
 /// @brief Zephyr RTOS capability flags.
 template<>
-struct capabilities<backend_zephyr>
+struct capabilities<backend_zephyr> : detail::capability_extensions<backend_zephyr>
 {
     static constexpr bool has_recursive_mutex      = true;  // k_mutex is recursive by default
     static constexpr bool has_timed_mutex          = true;
@@ -621,7 +736,7 @@ struct capabilities<backend_zephyr>
 
 /// @brief ThreadX / Azure RTOS capability flags.
 template<>
-struct capabilities<backend_threadx>
+struct capabilities<backend_threadx> : detail::capability_extensions<backend_threadx>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -663,7 +778,7 @@ struct capabilities<backend_threadx>
 
 /// @brief PX5 RTOS capability flags.
 template<>
-struct capabilities<backend_px5>
+struct capabilities<backend_px5> : detail::capability_extensions<backend_px5>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -705,7 +820,7 @@ struct capabilities<backend_px5>
 
 /// @brief POSIX (pthreads) capability flags.
 template<>
-struct capabilities<backend_posix>
+struct capabilities<backend_posix> : detail::capability_extensions<backend_posix>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -747,7 +862,7 @@ struct capabilities<backend_posix>
 
 /// @brief Linux native API capability flags.
 template<>
-struct capabilities<backend_linux>
+struct capabilities<backend_linux> : detail::capability_extensions<backend_linux>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -791,17 +906,25 @@ struct capabilities<backend_linux>
 template<>
 struct capabilities<backend_rtems> : capabilities<backend_posix>
 {
+    static constexpr bool supports_explicit_mutex_protocol_none = false;
+    static constexpr bool has_priority_ceiling                  = false;
+    static constexpr bool has_robust_mutex                      = false;
+    static constexpr bool has_fixed_millisecond_tick_period     = false;
 };
 
 /// @brief INTEGRITY RTOS capability flags.
 template<>
 struct capabilities<backend_integrity> : capabilities<backend_posix>
 {
+    static constexpr bool supports_explicit_mutex_protocol_none = false;
+    static constexpr bool has_priority_ceiling                  = false;
+    static constexpr bool has_robust_mutex                      = false;
+    static constexpr bool has_fixed_millisecond_tick_period     = false;
 };
 
 /// @brief Bare-metal capability flags.
 template<>
-struct capabilities<backend_baremetal>
+struct capabilities<backend_baremetal> : detail::capability_extensions<backend_baremetal>
 {
     static constexpr bool has_recursive_mutex      = false;
     static constexpr bool has_timed_mutex          = true;
@@ -851,7 +974,7 @@ struct capabilities<backend_baremetal>
 
 /// @brief VxWorks capability flags.
 template<>
-struct capabilities<backend_vxworks>
+struct capabilities<backend_vxworks> : detail::capability_extensions<backend_vxworks>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -893,7 +1016,7 @@ struct capabilities<backend_vxworks>
 
 /// @brief NuttX capability flags.
 template<>
-struct capabilities<backend_nuttx>
+struct capabilities<backend_nuttx> : detail::capability_extensions<backend_nuttx>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -935,7 +1058,7 @@ struct capabilities<backend_nuttx>
 
 /// @brief Micrium µC/OS-III capability flags.
 template<>
-struct capabilities<backend_micrium>
+struct capabilities<backend_micrium> : detail::capability_extensions<backend_micrium>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -977,7 +1100,7 @@ struct capabilities<backend_micrium>
 
 /// @brief ChibiOS/RT capability flags.
 template<>
-struct capabilities<backend_chibios>
+struct capabilities<backend_chibios> : detail::capability_extensions<backend_chibios>
 {
     static constexpr bool has_recursive_mutex            = false;  // ChibiOS mutexes are non-recursive
     static constexpr bool has_timed_mutex                = false;  // lock or try-lock only
@@ -1019,7 +1142,7 @@ struct capabilities<backend_chibios>
 
 /// @brief SEGGER embOS capability flags.
 template<>
-struct capabilities<backend_embos>
+struct capabilities<backend_embos> : detail::capability_extensions<backend_embos>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -1061,7 +1184,7 @@ struct capabilities<backend_embos>
 
 /// @brief QNX Neutrino capability flags.
 template<>
-struct capabilities<backend_qnx>
+struct capabilities<backend_qnx> : detail::capability_extensions<backend_qnx>
 {
     static constexpr bool has_recursive_mutex            = true;
     static constexpr bool has_timed_mutex                = true;
@@ -1103,7 +1226,7 @@ struct capabilities<backend_qnx>
 
 /// @brief CMSIS-RTOS v1 capability flags.
 template<>
-struct capabilities<backend_cmsis_rtos>
+struct capabilities<backend_cmsis_rtos> : detail::capability_extensions<backend_cmsis_rtos>
 {
     static constexpr bool has_recursive_mutex            = true;  // osMutexRecursive attr
     static constexpr bool has_timed_mutex                = true;  // osMutexWait with timeout
@@ -1145,7 +1268,7 @@ struct capabilities<backend_cmsis_rtos>
 
 /// @brief CMSIS-RTOS2 (v2) capability flags.
 template<>
-struct capabilities<backend_cmsis_rtos2>
+struct capabilities<backend_cmsis_rtos2> : detail::capability_extensions<backend_cmsis_rtos2>
 {
     static constexpr bool has_recursive_mutex            = true;  // osMutexRecursive
     static constexpr bool has_timed_mutex                = true;  // osMutexAcquire with timeout

@@ -25,6 +25,7 @@
 #include "clock.hpp"
 #include "error.hpp"
 #include "diagnostics.hpp"
+#include "detail/failure_policy.hpp"
 #include "types.hpp"
 #include <cstdint>
 
@@ -158,20 +159,11 @@ public:
         {
             return true;
         }
-#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
-        return protocol <= mutex_protocol::priority_ceiling;
-#elif defined(OSAL_BACKEND_FREERTOS) || defined(OSAL_BACKEND_ZEPHYR)
-        return protocol == mutex_protocol::priority_inheritance && active_capabilities::has_priority_inheritance;
-#else
-        return false;
-#endif
+        return (protocol == mutex_protocol::none && active_capabilities::supports_explicit_mutex_protocol_none) ||
+               (protocol == mutex_protocol::priority_inheritance && active_capabilities::has_priority_inheritance) ||
+               (protocol == mutex_protocol::priority_ceiling && active_capabilities::has_priority_ceiling);
     }
-    static constexpr bool supports_robustness =
-#if (defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)) && defined(__linux__)
-        true;
-#else
-        false;
-#endif
+    static constexpr bool supports_robustness = active_capabilities::has_robust_mutex;
     // ---- construction / destruction ----------------------------------------
 
     /// @brief Constructs and initialises the mutex.
@@ -298,12 +290,13 @@ public:
             : mutex_(m), status_(m.checked_lock(timeout)), owns_(status_.ok() || status_ == error_code::owner_died)
         {
         }
-        /// @brief Releases owned locking; backend cleanup errors are discarded.
+        /// @brief Releases owned locking; implicit cleanup errors use the failure hook.
         ~checked_lock_guard() noexcept
         {
             if (owns_)
             {
-                (void)mutex_.checked_unlock();
+                detail::report_unchecked_failure("osal::mutex::checked_lock_guard::~checked_lock_guard",
+                                                 mutex_.checked_unlock());
             }
         }
         /// @brief Copy construction is disabled.
@@ -349,11 +342,13 @@ public:
     /// @details Blocks the calling thread until the mutex is acquired.
     ///          For recursive mutexes, increments the lock counter if the
     ///          calling thread is already the owner.
-    ///          Acquisition errors are discarded; use checked_lock() when errors or robust recovery matter.
+    ///          Acquisition errors are reported through the unchecked-failure hook;
+    ///          use checked_lock() when errors or robust recovery matter.
     /// @note    Not ISR-safe on any backend.
     /// @complexity O(1)
     /// @blocking   Potentially blocking.
-    void lock() noexcept { (void)checked_lock(); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_lock() to handle mutex acquisition failures.")
+    void lock() noexcept { detail::report_unchecked_failure("osal::mutex::lock", checked_lock()); }
 
     /// @brief Attempts to acquire the mutex without blocking.
     /// @return True if acquired; false on contention, invalid state, or another acquisition error.
@@ -393,10 +388,12 @@ public:
     /// @warning Calling unlock() from a thread that does not own the mutex is
     ///          undefined behaviour.
     /// @note    Not ISR-safe on any backend.
-    /// @details Backend errors are discarded; use checked_unlock() for error reporting.
+    /// @details Backend errors are reported through the unchecked-failure hook;
+    ///          use checked_unlock() to handle them directly.
     /// @complexity O(1)
     /// @blocking   Never.
-    void unlock() noexcept { (void)osal_mutex_unlock(&handle_); }
+    OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_unlock() to handle mutex release failures.")
+    void unlock() noexcept { detail::report_unchecked_failure("osal::mutex::unlock", checked_unlock()); }
 
     /// @brief Returns a pointer to the internal backend handle.
     /// @note  Intended for OSAL internal use (e.g. condvar).
@@ -412,7 +409,8 @@ public:
     public:
         /// @brief Constructs the guard and locks @p m.
         /// @param[in,out] m  Mutex to lock; must outlive the guard.
-        /// @note Lock errors are discarded; use checked_lock_guard to inspect acquisition.
+        /// @note Lock and unlock errors use the unchecked-failure hook;
+        ///       use checked_lock_guard to inspect acquisition.
         explicit lock_guard(mutex& m) noexcept : m_(m) { m_.lock(); }
         /// @brief Destructs the guard and unlocks the mutex.
         ~lock_guard() noexcept { m_.unlock(); }

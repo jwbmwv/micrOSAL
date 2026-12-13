@@ -4,10 +4,10 @@
 #include "condvar.hpp"
 #include "detail/atomic_compat.hpp"
 #include "error.hpp"
+#include "detail/failure_policy.hpp"
 #include "thread.hpp"
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 
 #ifndef OSAL_STOP_SOURCE_MAX_CALLBACKS
 /// @brief Maximum simultaneous callback registrations on one stop_source.
@@ -241,7 +241,7 @@ public:
     {
         if (!close().ok())
         {
-            std::abort();
+            detail::fatal("osal::stop_callback destructor could not unregister safely");
         }
     }
 

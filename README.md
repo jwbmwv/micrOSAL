@@ -17,6 +17,11 @@ hosted operating systems.
 Backend-by-backend storage and allocation profiles are summarized in
 [`docs/threading_model.md`](docs/threading_model.md).
 
+The `osal.hpp` umbrella intentionally omits the optional IRQ-mask guard.
+Include `<osal/irq_mask_guard.hpp>` explicitly when using it; its default
+implementation is out-of-line and does not pull RTOS SDK headers into public
+headers.
+
 ```cpp
 #include <osal/osal.hpp>      // or include individual headers
 
@@ -93,6 +98,7 @@ must supply the stack storage and supported lifecycle required by their backend.
 | `event_flags.hpp` | `osal::event_flags` | 32-bit event flag group (native or emulated) |
 | `rwlock.hpp` | `osal::rwlock` | Reader/writer lock with RAII guards |
 | `spinlock.hpp` | `osal::spinlock` | Native low-latency spinlock with compile-time support helpers |
+| `irq_mask_guard.hpp` | `osal::irq_mask_guard` | Short local interrupt-masked critical section; explicit include |
 | `barrier.hpp` | `osal::barrier` | Rendezvous barrier; native on pthread-family backends, shared emulation elsewhere |
 | `stream_buffer.hpp` | `osal::stream_buffer` | Byte-stream ring buffer; ISR-safe on FreeRTOS/Zephyr |
 | `message_buffer.hpp` | `osal::message_buffer` | Framed message buffer built on stream_buffer |
