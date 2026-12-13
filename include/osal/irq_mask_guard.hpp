@@ -7,6 +7,7 @@
 ///          primitive. The default implementation is out-of-line, avoiding
 ///          RTOS SDK headers in this public header. Define
 ///          @c OSAL_CFG_INLINE_IRQ_GUARD=1 to restore inline backend calls.
+///          Custom bare-metal BSP hooks always dispatch inline from this header.
 ///          On FreeRTOS, construct this guard only from task context.
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
@@ -52,7 +53,7 @@ namespace osal
 namespace detail
 {
 
-#if OSAL_CFG_INLINE_IRQ_GUARD
+#if OSAL_CFG_INLINE_IRQ_GUARD || (defined(OSAL_BACKEND_BAREMETAL) && defined(OSAL_BM_IRQ_LOCK))
 #if defined(OSAL_BACKEND_ZEPHYR)
 using irq_mask_guard_state_t = unsigned int;
 

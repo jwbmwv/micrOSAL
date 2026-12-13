@@ -652,8 +652,11 @@ targets without custom hooks, `osal::irq_mask_guard::is_supported` remains
 
 Include `<osal/irq_mask_guard.hpp>` explicitly; the `osal.hpp` umbrella omits
 this optional helper. Its default implementation uses out-of-line backend
-hooks. `OSAL_CFG_INLINE_IRQ_GUARD=1` restores the inline implementation and
-requires the corresponding RTOS SDK headers at the inclusion site.
+hooks, except that custom bare-metal save/restore hooks always dispatch inline.
+Application-only BSP hook definitions therefore work even when the backend
+library was compiled without them. `OSAL_CFG_INLINE_IRQ_GUARD=1` selects inline
+calls for the other paths and requires the corresponding RTOS SDK headers at
+the inclusion site.
 
 Example integration for a target BSP wrapper header:
 
@@ -670,6 +673,7 @@ Example integration for a target BSP wrapper header:
 #define OSAL_BM_IRQ_UNLOCK(state) board_irq_restore(state)
 
 #include <osal/osal.hpp>
+#include <osal/irq_mask_guard.hpp>
 
 inline void update_shared_registers() noexcept
 {

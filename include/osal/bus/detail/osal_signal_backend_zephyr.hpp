@@ -410,18 +410,7 @@ private:
         return id;
     }
 
-    struct [[nodiscard]] scoped_lock
-    {
-        mutex& mtx_;
-
-        explicit scoped_lock(mutex& mtx) noexcept : mtx_{mtx} { mtx_.lock(); }
-        ~scoped_lock() noexcept { mtx_.unlock(); }
-
-        scoped_lock(const scoped_lock&)            = delete;
-        scoped_lock& operator=(const scoped_lock&) = delete;
-        scoped_lock(scoped_lock&&)                 = delete;
-        scoped_lock& operator=(scoped_lock&&)      = delete;
-    };
+    using scoped_lock = mutex::lock_guard;
 
     std::array<subscriber_slot, MaxSubscribers> slots_{};
     std::array<observer_fn, MaxSubscribers>     observers_{};

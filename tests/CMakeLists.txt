@@ -57,6 +57,7 @@ osal_add_test(test_memory_pool           test_memory_pool.cpp)
 osal_add_test(test_ring_buffer           test_ring_buffer.cpp)
 osal_add_test(test_thread_local_data     test_thread_local_data.cpp)
 osal_add_test(test_spinlock              test_spinlock.cpp)
+osal_add_test(test_irq_mask_guard        test_irq_mask_guard.cpp)
 osal_add_test(test_barrier               test_barrier.cpp)
 osal_add_test(test_embedded_adapters     test_embedded_adapters.cpp)
 osal_add_test(test_cancellation_wait    test_cancellation_wait.cpp)
@@ -65,7 +66,15 @@ osal_add_test(test_failure_policy       test_failure_policy.cpp)
 osal_add_test(test_diagnostics          test_diagnostics.cpp)
 osal_add_test(test_native_semantics     test_native_semantics.cpp)
 
+if(OSAL_BACKEND STREQUAL "BAREMETAL")
+    osal_add_test(test_irq_mask_guard_bsp test_irq_mask_guard.cpp)
+    target_compile_definitions(test_irq_mask_guard_bsp PRIVATE
+        OSAL_TEST_BAREMETAL_IRQ_HOOKS OSAL_CFG_INLINE_IRQ_GUARD=0)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(test_failure_policy PRIVATE OSAL_TEST_CONDVAR_WAIT_FAULTS)
+    target_link_options(test_failure_policy PRIVATE "LINKER:--wrap=osal_condvar_wait")
     target_compile_definitions(test_checked_lifecycle PRIVATE OSAL_TEST_CHECKED_LIFECYCLE_FAULT_INJECTION)
     target_link_options(test_checked_lifecycle PRIVATE
         "LINKER:--wrap=osal_semaphore_destroy"

@@ -43,7 +43,12 @@ building MicrOSAL and provide both hook definitions. Define
 `OSAL_CFG_WARN_UNCHECKED=1` to deprecate the void forms and direct callers to
 checked alternatives (`checked_lock`, `checked_unlock`, `checked_give`,
 `checked_isr_give`, `checked_take`, `checked_wait`,
-`checked_notify_one`, and `checked_notify_all`).
+`checked_notify_one`, and `checked_notify_all`). Internal adapters remain
+warning-free and retain unchecked-failure reporting.
+
+The legacy predicate overload of `condvar::wait()` reports each backend wait
+error and, if the hook returns, continues until the predicate is true.
+`checked_wait(mutex, predicate)` instead returns the first backend error.
 
 Unrecoverable destructor failures call `osal::detail::osal_on_fatal(reason)`.
 Its default implementation aborts, and the caller still aborts if an override
@@ -60,8 +65,10 @@ in [`capability_matrix.md`](capability_matrix.md) and checked by
 
 The `osal.hpp` umbrella omits `irq_mask_guard.hpp`; include that header
 explicitly when using the optional guard. Its default implementation calls
-out-of-line backend hooks and does not include RTOS SDK headers. Define
-`OSAL_CFG_INLINE_IRQ_GUARD=1` to select the previous inline implementation;
+out-of-line backend hooks and does not include RTOS SDK headers. Custom
+bare-metal `OSAL_BM_IRQ_LOCK`/`OSAL_BM_IRQ_UNLOCK` hooks are always invoked inline
+so application-only BSP definitions remain effective. Define
+`OSAL_CFG_INLINE_IRQ_GUARD=1` to select inline calls for the other paths;
 that mode requires the relevant backend SDK headers at the include site.
 
 ## Language and Configuration

@@ -167,11 +167,16 @@ public:
     /// @tparam Predicate   A predicate satisfying @c wait_predicate.
     /// @details The condition variable and mutex must outlive the wait. Thread
     ///          context only; the predicate is re-evaluated after each wake.
+    ///          Each backend wait error uses the unchecked-failure hook. If the
+    ///          hook returns, waiting continues until the predicate is true.
     template<wait_predicate Predicate>
     OSAL_DETAIL_UNCHECKED_DEPRECATED("Use checked_wait() to handle condition-variable wait errors.")
     void wait(mutex& m, Predicate pred) noexcept(noexcept(pred()))
     {
-        detail::report_unchecked_failure("osal::condvar::wait", checked_wait(m, pred));
+        while (!pred())
+        {
+            detail::report_unchecked_failure("osal::condvar::wait", checked_wait(m));
+        }
     }
 
     /// @brief Timed wait — block until notified or @p timeout expires.

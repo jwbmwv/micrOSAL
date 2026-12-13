@@ -411,9 +411,12 @@ public:
         /// @param[in,out] m  Mutex to lock; must outlive the guard.
         /// @note Lock and unlock errors use the unchecked-failure hook;
         ///       use checked_lock_guard to inspect acquisition.
-        explicit lock_guard(mutex& m) noexcept : m_(m) { m_.lock(); }
+        explicit lock_guard(mutex& m) noexcept : m_(m)
+        {
+            detail::report_unchecked_failure("osal::mutex::lock", m_.checked_lock());
+        }
         /// @brief Destructs the guard and unlocks the mutex.
-        ~lock_guard() noexcept { m_.unlock(); }
+        ~lock_guard() noexcept { detail::report_unchecked_failure("osal::mutex::unlock", m_.checked_unlock()); }
 
         /// @brief Copy construction is disabled.
         lock_guard(const lock_guard&) = delete;

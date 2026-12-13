@@ -4,6 +4,40 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+
+#if defined(OSAL_TEST_BAREMETAL_IRQ_HOOKS)
+// Only the application sees these hooks; the backend is compiled without them.
+namespace test_bsp
+{
+struct irq_state
+{
+    bool enabled;
+};
+
+bool     interrupts_enabled = true;
+unsigned lock_count         = 0U;
+unsigned unlock_count       = 0U;
+
+irq_state irq_save() noexcept
+{
+    const irq_state state{interrupts_enabled};
+    interrupts_enabled = false;
+    ++lock_count;
+    return state;
+}
+
+void irq_restore(irq_state state) noexcept
+{
+    interrupts_enabled = state.enabled;
+    ++unlock_count;
+}
+}  // namespace test_bsp
+
+#define OSAL_BM_IRQ_STATE_T test_bsp::irq_state
+#define OSAL_BM_IRQ_LOCK() test_bsp::irq_save()
+#define OSAL_BM_IRQ_UNLOCK(state) test_bsp::irq_restore(state)
+#endif
+
 #include <osal/irq_mask_guard.hpp>
 #include <osal/osal.hpp>
 
@@ -63,3 +97,30 @@ TEST_CASE("irq_mask_guard: repeated acquire release cycles")
         }
     }
 }
+
+#if defined(OSAL_TEST_BAREMETAL_IRQ_HOOKS)
+TEST_CASE("irq_mask_guard: application BSP hooks mask and restore nested state")
+{
+    const bool initial_states[] = {true, false};
+    for (const bool initially_enabled : initial_states)
+    {
+        test_bsp::interrupts_enabled = initially_enabled;
+        test_bsp::lock_count         = 0U;
+        test_bsp::unlock_count       = 0U;
+
+        {
+            osal::irq_mask_guard outer;
+            CHECK_FALSE(test_bsp::interrupts_enabled);
+            {
+                osal::irq_mask_guard inner;
+                CHECK_FALSE(test_bsp::interrupts_enabled);
+            }
+            CHECK_FALSE(test_bsp::interrupts_enabled);
+        }
+
+        CHECK(test_bsp::interrupts_enabled == initially_enabled);
+        CHECK(test_bsp::lock_count == 2U);
+        CHECK(test_bsp::unlock_count == 2U);
+    }
+}
+#endif
