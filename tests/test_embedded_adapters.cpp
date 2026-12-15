@@ -4,9 +4,16 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include <osal/osal.hpp>
+#include "portable_feature_checks.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
+
+TEST_CASE("portable event and stream contracts")
+{
+    osal_test::verify_event_and_stream_contracts([](bool condition, const char* description)
+                                                 { CHECK_MESSAGE(condition, description); });
+}
 
 namespace
 {

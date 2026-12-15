@@ -1,6 +1,41 @@
 # MicrOSAL Release Contract
 
-This document defines the support boundary for MicrOSAL `0.2.0`.
+This document defines the support boundary for MicrOSAL `0.2.1`.
+
+## Upgrading to 0.2.1
+
+The C signatures and public handle layouts are unchanged. Rebuild the library
+and consumers together for the updated inline behavior and capability checks.
+
+- **C and C++ event waits:** successful waits return only requested bits that
+  matched, before clearing. A failed wait writes zero to a supplied output.
+  Use `get()` for a separate group snapshot. An empty mask is invalid; an
+  unsatisfied poll returns `would_block`, a finite expiry returns `timeout`.
+  Flags represent levels, not counts. Zephyr 4.3+ consumes matches under the
+  kernel lock; earlier versions wait then clear, so a concurrent repost of the
+  same bit can be coalesced. Use a queue when every occurrence matters.
+- **FreeRTOS events:** use `osal::EVENT_BITS_MASK`, not `UINT32_MAX`, to
+  address all usable bits. For 16/32/64-bit native ticks the low 8/24/32 bits
+  are available. Reserved masks return `invalid_argument`. ISR success means
+  queued for the timer task, not delivered; a full command queue returns
+  `out_of_resources`. Keep the group alive until deferred updates complete.
+- **Configuration:** expose the same `FreeRTOSConfig.h` to every consumer.
+  SDK-free header probes cannot infer optional kernel features. Dynamic
+  priority changes require `INCLUDE_vTaskPrioritySet=1`. Zephyr cycle counter,
+  runtime statistics and stack protection traits reflect the configured kernel.
+- **SPSC streams:** all send variants commit all bytes or none. All receive
+  variants return no data below the trigger level. With a trigger above one,
+  limit blocking writes to `capacity - trigger + 1` bytes to guarantee they
+  fit while the reader is waiting. C callers supply `capacity + 1` bytes for
+  the lifetime of the stream, including dynamic FreeRTOS builds.
+- **FreeRTOS resources:** streams now use the shared ring, not native streams.
+  Each consumes one control slot (`OSAL_FREERTOS_MAX_STREAM_BUFFERS`, default
+  8 in both allocation modes, overridden by `OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE`)
+  and two binary semaphores. Budget those alongside other users of the static
+  semaphore pool (`OSAL_FREERTOS_MAX_SEMAPHORES`, default 16). Dynamic mode
+  allocates the semaphores through FreeRTOS. Message buffers remain native.
+  FreeRTOS and Zephyr interrupt use requires `has_isr_stream_buffer`, including
+  always-lock-free `std::atomic<std::size_t>` indices.
 
 ## Readiness Criteria for 1.0
 
@@ -374,9 +409,12 @@ already in flight may complete; changing a period is not a callback fence.
 false means a timer must not be started if later reclamation is required.
 True still requires backend-specific context/quiescence conditions and checking
 the `close()` result.
-Zephyr UP timer reclamation runs in task context with interrupts masked; ISR
-and SMP reclamation return `not_supported` and retain ownership because an
-already-dispatched callback cannot safely be fenced by `k_timer_stop` alone.
+Zephyr UP timer reclamation runs in task context with interrupts masked.
+On SMP, thread context may reclaim never-started timers only. ISR destruction
+and SMP destruction after start return `not_supported` and retain ownership:
+`k_timer_stop` cannot fence a callback already dispatched on another CPU.
+This also applies to delayed work: do not schedule a transient item on SMP.
+Support for dispatch does not imply that its backing timer can be reclaimed.
 
 ### Operational diagnostics
 

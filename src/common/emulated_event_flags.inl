@@ -234,11 +234,31 @@ static void emu_ef_wake_matching_isr(emu_ef_obj* ef, osal::event_bits_t bits) no
 static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, osal::event_bits_t* actual,
                                 bool clear_on_exit, bool all, osal::tick_t timeout) noexcept
 {
-    auto load_bits = [&]() noexcept -> osal::event_bits_t { return ef->bits.load(std::memory_order_acquire); };
-    auto matched   = [&]() -> bool
+    if (actual != nullptr)
     {
-        const osal::event_bits_t bits = load_bits();
-        return all ? ((bits & wait_bits) == wait_bits) : ((bits & wait_bits) != 0U);
+        *actual = 0U;
+    }
+    if (wait_bits == 0U)
+    {
+        return osal::error_code::invalid_argument;
+    }
+    auto consume_match = [&]() -> bool
+    {
+        auto bits = ef->bits.load(std::memory_order_acquire) & wait_bits;
+        if (all ? bits != wait_bits : bits == 0U)
+        {
+            return false;
+        }
+        if (clear_on_exit)
+        {
+            // The guard excludes other clearers. Include any ISR posts up to the actual clear.
+            bits = ef->bits.fetch_and(~wait_bits, std::memory_order_acq_rel) & wait_bits;
+        }
+        if (actual != nullptr)
+        {
+            *actual = bits;
+        }
+        return true;
     };
     auto release_waiter = [&](emu_ef_waiter* waiter) noexcept
     {
@@ -251,27 +271,14 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
 
     // ------- Quick check under lock ---------------------------------------
     osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
-    if (matched())
+    if (consume_match())
     {
-        const osal::event_bits_t bits = load_bits();
-        if (actual != nullptr)
-        {
-            *actual = bits;
-        }
-        if (clear_on_exit)
-        {
-            (void)ef->bits.fetch_and(~wait_bits, std::memory_order_acq_rel);
-        }
         osal_mutex_unlock(&ef->guard);
         return osal::ok();
     }
 
     if (timeout == osal::NO_WAIT)
     {
-        if (actual != nullptr)
-        {
-            *actual = load_bits();
-        }
         osal_mutex_unlock(&ef->guard);
         return osal::error_code::would_block;
     }
@@ -295,17 +302,8 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
 
     // Catch bits that were set from ISR after the initial quick-check but
     // before the waiter was fully registered.
-    if (matched())
+    if (consume_match())
     {
-        const osal::event_bits_t bits = load_bits();
-        if (actual != nullptr)
-        {
-            *actual = bits;
-        }
-        if (clear_on_exit)
-        {
-            (void)ef->bits.fetch_and(~wait_bits, std::memory_order_acq_rel);
-        }
         release_waiter(my_slot);
         osal_mutex_unlock(&ef->guard);
         return osal::ok();
@@ -330,10 +328,6 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
             {
                 // Timed out.
                 osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
-                if (actual != nullptr)
-                {
-                    *actual = load_bits();
-                }
                 release_waiter(my_slot);
                 osal_mutex_unlock(&ef->guard);
                 return osal::error_code::timeout;
@@ -346,17 +340,8 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
 
         // Re-check bits under lock.
         osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
-        if (matched())
+        if (consume_match())
         {
-            const osal::event_bits_t bits = load_bits();
-            if (actual != nullptr)
-            {
-                *actual = bits;
-            }
-            if (clear_on_exit)
-            {
-                (void)ef->bits.fetch_and(~wait_bits, std::memory_order_acq_rel);
-            }
             release_waiter(my_slot);
             osal_mutex_unlock(&ef->guard);
             return osal::ok();
@@ -366,17 +351,8 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
         // but reopen the waiter before sleeping again. Re-check once after the
         // reopen to avoid missing an ISR set that arrived while the token was held.
         my_slot->wake_pending.store(false, std::memory_order_release);
-        if (matched())
+        if (consume_match())
         {
-            const osal::event_bits_t bits = load_bits();
-            if (actual != nullptr)
-            {
-                *actual = bits;
-            }
-            if (clear_on_exit)
-            {
-                (void)ef->bits.fetch_and(~wait_bits, std::memory_order_acq_rel);
-            }
             release_waiter(my_slot);
             osal_mutex_unlock(&ef->guard);
             return osal::ok();

@@ -143,7 +143,7 @@ public:
     ///                          readiness probe observes them.
     /// @retval error_code::ok               The event-flags object was registered.
     /// @retval error_code::not_initialized  The event-flags object is not initialized.
-    /// @retval error_code::invalid_argument @p bits is zero.
+    /// @retval error_code::invalid_argument @p bits is zero or includes reserved bits.
     /// @retval error_code::overflow         The wait-set has reached its entry limit.
     /// @details The flags object is borrowed. Clearing occurs during a probe,
     ///          not as an atomic operation with the eventual wait return.
@@ -153,7 +153,7 @@ public:
         {
             return error_code::not_initialized;
         }
-        if (bits == 0U)
+        if (bits == 0U || (bits & ~EVENT_BITS_MASK) != 0U)
         {
             return error_code::invalid_argument;
         }
@@ -168,7 +168,7 @@ public:
     ///                          readiness probe observes them.
     /// @retval error_code::ok               The event-flags object was registered.
     /// @retval error_code::not_initialized  The event-flags object is not initialized.
-    /// @retval error_code::invalid_argument @p bits is zero.
+    /// @retval error_code::invalid_argument @p bits is zero or includes reserved bits.
     /// @retval error_code::overflow         The wait-set has reached its entry limit.
     /// @details The flags object is borrowed. Clearing occurs during a probe,
     ///          not as an atomic operation with the eventual wait return.
@@ -178,7 +178,7 @@ public:
         {
             return error_code::not_initialized;
         }
-        if (bits == 0U)
+        if (bits == 0U || (bits & ~EVENT_BITS_MASK) != 0U)
         {
             return error_code::invalid_argument;
         }
@@ -533,15 +533,9 @@ private:
     {
         OSAL_ASSUME(entry.object != nullptr);
         auto* const flags = static_cast<event_flags*>(entry.object);
-        const auto  bits  = flags->get();
-        const bool  ready =
-            (entry.kind == wait_kind::event_all) ? ((bits & entry.bits) == entry.bits) : ((bits & entry.bits) != 0U);
-        if (ready && entry.clear_on_exit)
-        {
-            const auto matched = (entry.kind == wait_kind::event_all) ? entry.bits : (bits & entry.bits);
-            (void)flags->clear(matched);
-        }
-        return ready;
+        return entry.kind == wait_kind::event_all
+                   ? flags->wait_all(entry.bits, nullptr, entry.clear_on_exit, milliseconds{0}).ok()
+                   : flags->wait_any(entry.bits, nullptr, entry.clear_on_exit, milliseconds{0}).ok();
     }
 
     template<std::size_t N, std::size_t TriggerLevel>

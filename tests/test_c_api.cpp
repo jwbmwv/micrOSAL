@@ -351,7 +351,11 @@ TEST_CASE("c_api: event flags set / wait_any")
 
     osal_event_bits_t actual = 0;
     CHECK(osal_c_event_flags_wait_any(&ef, 0x01, &actual, 1, OSAL_NO_WAIT) == OSAL_OK);
-    CHECK((actual & 0x01) != 0);
+    CHECK(actual == 0x01);
+    CHECK(osal_c_event_flags_wait_all(&ef, 0x03, &actual, 1, OSAL_NO_WAIT) == OSAL_WOULD_BLOCK);
+    CHECK(actual == 0);
+    CHECK(osal_c_event_flags_get(&ef) == 0x02);
+    CHECK(osal_c_event_flags_wait_any(&ef, 0, nullptr, 0, OSAL_NO_WAIT) == OSAL_INVALID_ARGUMENT);
 
     osal_c_event_flags_destroy(&ef);
 }
@@ -598,12 +602,16 @@ TEST_CASE("c_api: stream_buffer create / send / receive / destroy")
     // capacity=32, backing storage must be 33 bytes (capacity + 1 sentinel)
     static std::uint8_t       sbuf[33];
     osal_stream_buffer_handle sb{};
+    CHECK(osal_c_stream_buffer_create(&sb, sbuf, 32, 33) == OSAL_INVALID_ARGUMENT);
     REQUIRE(osal_c_stream_buffer_create(&sb, sbuf, 32, 1) == OSAL_OK);
 
     const std::uint8_t tx[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     CHECK(osal_c_stream_buffer_send(&sb, tx, sizeof(tx), OSAL_NO_WAIT) == OSAL_OK);
     CHECK(osal_c_stream_buffer_available(&sb) == 8);
     CHECK(osal_c_stream_buffer_free_space(&sb) == 24);
+    const std::uint8_t excess[25]{};
+    CHECK(osal_c_stream_buffer_send(&sb, excess, sizeof(excess), OSAL_NO_WAIT) == OSAL_TIMEOUT);
+    CHECK(osal_c_stream_buffer_available(&sb) == 8);
 
     std::uint8_t rx[8]{};
     size_t       n = osal_c_stream_buffer_receive(&sb, rx, sizeof(rx), OSAL_NO_WAIT);

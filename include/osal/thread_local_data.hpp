@@ -15,6 +15,9 @@
 #pragma once
 
 #include "error.hpp"
+#if defined(OSAL_BACKEND_FREERTOS) && defined(OSAL_THREAD_LOCAL_USE_NATIVE) && OSAL_THREAD_LOCAL_USE_NATIVE
+#include <FreeRTOS.h>
+#endif
 
 #include <array>
 #include "detail/atomic_compat.hpp"

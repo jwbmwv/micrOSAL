@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file stream_buffer.hpp
 /// @brief OSAL stream buffer — byte-oriented, blocking SPSC ring
-/// @details Provides osal::stream_buffer<N, TriggerLevel> with FreeRTOS
-///          xStreamBuffer semantics:
+/// @details Provides osal::stream_buffer<N, TriggerLevel> with one producer
+///          and one consumer. Each send writes all requested bytes or none.
 ///
 ///          • Byte-oriented (not message-oriented): any number of bytes can be
 ///            written and read per call, up to the ring capacity.
 ///          • Blocking: send blocks until space is available; receive blocks
 ///            until TriggerLevel or more bytes are readable.
-///          • ISR-safe: send_isr / receive_isr are non-blocking; on backends
-///            with has_isr_stream_buffer == true they are genuinely interrupt-
-///            safe (FreeRTOS xStreamBufferSendFromISR etc.); on others the
-///            underlying semaphore give is used and ISR-safety depends on the
-///            backend's has_isr_semaphore capability.
+///          • Only use send_isr / receive_isr in an interrupt when
+///            has_isr_stream_buffer is true. The ISR must be the sole
+///            producer or consumer for its direction.
 ///
 ///          Template parameters
 ///          ─────────────────────────────────────────────────────────────────
@@ -26,16 +24,15 @@
 ///          ─────────────────────────────────────────────────────────────────
 ///          stream_buffer contains a @c std::uint8_t storage_[N+1] member
 ///          (one sentinel byte for the SPSC ring's full/empty distinction).
-///          No heap allocation is ever performed.  On native-backend paths
-///          (FreeRTOS), the storage array is passed directly to the RTOS
-///          static allocation API.
+///          Each stream also uses a shared pool slot and two binary semaphores.
+///          Semaphore allocation follows the backend's allocation policy.
 ///
 ///          MISRA C++ 2023 notes
 ///          ─────────────────────────────────────────────────────────────────
 ///          • Template parameters N and TriggerLevel are constrained with
 ///            C++20 requires-clauses.
 ///          • All operations noexcept.
-///          • No dynamic allocation; storage is inline in the object.
+///          • Byte storage is inline in the object.
 ///
 /// @par Example
 /// @code
@@ -100,7 +97,7 @@ extern "C"
     /// @param[in]     data   Source bytes.
     /// @param[in]     len    Number of bytes to write.
     /// @return The backend result; consult its error code if the requested bytes are not sent.
-    /// @warning ISR use requires backend-advertised ISR-safe stream-buffer/semaphore support.
+    /// @warning Interrupt context requires has_isr_stream_buffer.
     osal::result osal_stream_buffer_send_isr(osal::active_traits::stream_buffer_handle_t* handle, const void* data,
                                              std::size_t len) noexcept;
 
@@ -119,7 +116,7 @@ extern "C"
     /// @param[out]    buf     Destination storage.
     /// @param[in]     max_len Maximum bytes to read.
     /// @return Number of bytes actually read (zero if below trigger).
-    /// @warning ISR use requires backend-advertised ISR-safe stream-buffer/semaphore support.
+    /// @warning Interrupt context requires has_isr_stream_buffer.
     std::size_t osal_stream_buffer_receive_isr(osal::active_traits::stream_buffer_handle_t* handle, void* buf,
                                                std::size_t max_len) noexcept;
 
@@ -145,10 +142,14 @@ namespace osal
 {
 
 /// @defgroup osal_stream_buffer OSAL Stream Buffer
-/// @brief Byte-oriented, blocking SPSC ring with FreeRTOS semantics.
+/// @brief Byte-oriented, blocking SPSC ring with all-or-nothing sends.
 /// @{
 
 /// @brief Byte-oriented blocking SPSC stream buffer.
+/// @details A failed send never writes a prefix. All reads require at least
+///          TriggerLevel queued bytes, even when requesting fewer bytes.
+///          Choose write sizes that fit when TriggerLevel - 1 bytes are queued
+///          to avoid both ends waiting indefinitely for the other.
 ///
 /// @tparam N             Byte capacity. Actual internal storage is N+1 bytes.
 /// @tparam TriggerLevel  Minimum readable bytes before a blocking receive unblocks.
@@ -284,7 +285,7 @@ public:
     }
 
     /// @brief Writes from ISR context (non-blocking).
-    /// @warning ISR-safety depends on has_isr_stream_buffer / has_isr_semaphore.
+    /// @warning Interrupt context requires has_isr_stream_buffer.
     /// @param[in] data Source bytes.
     /// @param[in] len  Number of bytes to write.
     /// @retval osal::ok() Requested bytes were written.
@@ -373,7 +374,7 @@ public:
     }
 
     /// @brief Reads from ISR context (non-blocking).
-    /// @warning ISR-safety depends on has_isr_stream_buffer / has_isr_semaphore.
+    /// @warning Interrupt context requires has_isr_stream_buffer.
     /// @param[out] buf     Destination storage.
     /// @param[in]  max_len Maximum bytes to read.
     /// @return  Bytes read, or 0 if fewer than TriggerLevel bytes are available.

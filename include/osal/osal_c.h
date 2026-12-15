@@ -140,7 +140,7 @@ typedef uint32_t osal_tick_t;
 #endif
 #endif
 
-    /** @brief Event flag bitmask — 32 bits, one bit per flag. */
+    /** @brief Event storage. FreeRTOS allows the low 8/24/32 bits for 16/32/64-bit native ticks. */
     typedef uint32_t osal_event_bits_t;
 
     /** @brief Thread priority — higher numeric value = higher priority. */
@@ -1201,10 +1201,11 @@ typedef uint32_t osal_tick_t;
      * @brief Waits until any requested event bit is set.
      * @param[in]     handle         Initialized group handle.
      * @param[in]     wait_bits      Bit mask to wait for; any set bit satisfies the wait.
-     * @param[out]    actual_bits    Optional output for the observed group bits; may be null.
+     * @param[out]    actual_bits    Matched bits before clearing, or zero on failure. May be null.
      * @param[in]     clear_on_exit  Nonzero to clear the matched bits before returning.
      * @param[in]     timeout        Maximum wait in ticks; @c OSAL_WAIT_FOREVER waits indefinitely.
-     * @return @c OSAL_OK when matched, @c OSAL_TIMEOUT on expiry, or a canonical validation/backend error.
+     * @return @c OSAL_OK on match, @c OSAL_WOULD_BLOCK on poll miss, @c OSAL_TIMEOUT on expiry,
+     *         @c OSAL_INVALID_ARGUMENT for a zero or reserved mask, or a backend error.
      */
     osal_result_t osal_c_event_flags_wait_any(osal_event_flags_handle* handle, osal_event_bits_t wait_bits,
                                               osal_event_bits_t* actual_bits, int clear_on_exit, osal_tick_t timeout);
@@ -1213,10 +1214,11 @@ typedef uint32_t osal_tick_t;
      * @brief Waits until all requested event bits are set.
      * @param[in]     handle         Initialized group handle.
      * @param[in]     wait_bits      Bit mask to wait for; all set bits must be present.
-     * @param[out]    actual_bits    Optional output for the observed group bits; may be null.
+     * @param[out]    actual_bits    Matched bits before clearing, or zero on failure. May be null.
      * @param[in]     clear_on_exit  Nonzero to clear the matched bits before returning.
      * @param[in]     timeout        Maximum wait in ticks; @c OSAL_WAIT_FOREVER waits indefinitely.
-     * @return @c OSAL_OK when matched, @c OSAL_TIMEOUT on expiry, or a canonical validation/backend error.
+     * @return @c OSAL_OK on match, @c OSAL_WOULD_BLOCK on poll miss, @c OSAL_TIMEOUT on expiry,
+     *         @c OSAL_INVALID_ARGUMENT for a zero or reserved mask, or a backend error.
      */
     osal_result_t osal_c_event_flags_wait_all(osal_event_flags_handle* handle, osal_event_bits_t wait_bits,
                                               osal_event_bits_t* actual_bits, int clear_on_exit, osal_tick_t timeout);
@@ -1225,7 +1227,9 @@ typedef uint32_t osal_tick_t;
      * @brief Sets event bits from interrupt context.
      * @param[in,out] handle  Initialized group handle.
      * @param[in]     bits    Bit mask to set.
-     * @return @c OSAL_OK on success; otherwise the backend's canonical ISR, support, initialization, or backend error.
+     * @return @c OSAL_OK on acceptance, @c OSAL_OUT_OF_RESOURCES if the FreeRTOS timer queue is full,
+     *         or a validation, support, initialization or backend error.
+     * @pre Keep the group alive until all deferred FreeRTOS timer-task updates have completed.
      * @pre Call only from ISR context and only when the backend supports ISR event-flag updates.
      */
     osal_result_t osal_c_event_flags_set_isr(osal_event_flags_handle* handle, osal_event_bits_t bits);
@@ -1644,7 +1648,7 @@ typedef uint32_t osal_tick_t;
      * @param[out] handle        Handle to initialize.
      * @param[in]  buffer        Writable storage of at least @p capacity + 1 bytes.
      * @param[in]  capacity      Usable byte capacity, excluding the extra ring byte.
-     * @param[in]  trigger_level Minimum receive threshold; must be in the range 1 through @p capacity.
+     * @param[in]  trigger_level Minimum receive threshold, 1 through @p capacity. Zero selects 1.
      * @return @c OSAL_OK on success; otherwise a canonical validation, support, or backend error.
      * @pre The storage remains alive and writable until buffer destruction. Use one producer and one consumer.
      */
@@ -1668,7 +1672,8 @@ typedef uint32_t osal_tick_t;
     osal_result_t osal_c_stream_buffer_destroy(osal_stream_buffer_handle* handle);
 
     /**
-     * @brief Writes bytes from thread context, waiting up to the timeout for space.
+     * @brief Writes all bytes from the sole producer, waiting up to the timeout for space.
+     * @details No bytes are written on failure.
      * @param[in,out] handle   Initialized stream-buffer handle.
      * @param[in]     data     Source bytes to copy.
      * @param[in]     len      Number of bytes to write.
@@ -1679,7 +1684,7 @@ typedef uint32_t osal_tick_t;
                                             osal_tick_t timeout);
 
     /**
-     * @brief Writes bytes from interrupt context without waiting.
+     * @brief Writes all bytes or none from the sole producer in interrupt context without waiting.
      * @param[in,out] handle  Initialized stream-buffer handle.
      * @param[in]     data    Source bytes to copy.
      * @param[in]     len     Number of bytes to write.

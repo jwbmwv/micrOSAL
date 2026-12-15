@@ -138,7 +138,7 @@ For 1.0-specific criteria, see
 
 - [ ] No new backend-specific ABI hooks were introduced when composition over existing primitives is sufficient.
 - [ ] Compile-time capability decisions were not replaced with runtime-only branching unless required by design.
-- [ ] Error semantics remain explicit and predictable via osal::result/osal::error_code.
+- [ ] Error semantics remain explicit and predictable via `osal::result` and `osal::error_code`.
 - [ ] Behavior-changing work includes tests, or documents why tests are infeasible.
 - [ ] Simulation/CI evidence is treated as regression evidence, not hardware sign-off.
 

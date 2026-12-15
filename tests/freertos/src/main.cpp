@@ -902,6 +902,43 @@ TEST_CASE("freertos/event_flags: set and get")
     CHECK((ef.get() & 0b1010U) == 0b1010U);
 }
 
+TEST_CASE("freertos/event_flags: reserved bits never reach the kernel")
+{
+    osal::event_flags flags;
+    REQUIRE(flags.valid());
+    constexpr auto reserved = 1U << osal::EVENT_BITS_MAX;
+    CHECK(flags.set(reserved) == osal::error_code::invalid_argument);
+    CHECK(flags.clear(reserved) == osal::error_code::invalid_argument);
+    CHECK(flags.set_isr(reserved) == osal::error_code::invalid_argument);
+    CHECK(flags.wait_any(reserved, nullptr, false, osal::milliseconds{0}) == osal::error_code::invalid_argument);
+    osal::object_wait_set waiters;
+    CHECK(waiters.add_all(flags, reserved, 1) == osal::error_code::invalid_argument);
+    CHECK(flags.set(osal::EVENT_BITS_MASK).ok());
+    CHECK(flags.get() == osal::EVENT_BITS_MASK);
+}
+
+TEST_CASE("freertos/event_flags: ISR submission reports a full timer queue")
+{
+    osal::event_flags flags;
+    REQUIRE(flags.valid());
+    const auto noop = +[](void*, std::uint32_t) {};
+    vTaskSuspendAll();
+    BaseType_t status = pdPASS;
+    for (unsigned i = 0; i <= configTIMER_QUEUE_LENGTH && status == pdPASS; ++i)
+    {
+        status = xTimerPendFunctionCall(noop, nullptr, 0, 0);
+    }
+    const auto rejected = flags.set_isr(1U);
+    (void)xTaskResumeAll();
+    vTaskDelay(5);
+    REQUIRE(status == pdFAIL);
+    CHECK(rejected == osal::error_code::out_of_resources);
+    CHECK(flags.get() == 0U);
+    REQUIRE(flags.set_isr(2U).ok());
+    vTaskDelay(5);
+    CHECK(flags.get() == 2U);
+}
+
 TEST_CASE("freertos/event_flags: wait_any immediate")
 {
     osal::event_flags ef;
@@ -958,6 +995,36 @@ TEST_CASE("freertos/stream_buffer: construction and basic send/receive")
     CHECK(n == sizeof(tx));
     CHECK(std::memcmp(tx, rx, sizeof(tx)) == 0);
     CHECK(sb.empty());
+}
+
+TEST_CASE("freertos/stream_buffer: bounded control pool recovers after exhaustion")
+{
+#if !defined(OSAL_FREERTOS_DYNAMIC_ALLOC)
+    // Leave just one slot in the simulator's 32-semaphore pool.
+    osal::active_traits::semaphore_handle_t held[32]{};
+    unsigned                                count = 0;
+    while (count < 32 && osal_semaphore_create(&held[count], 0, 1).ok())
+    {
+        ++count;
+    }
+    REQUIRE(count >= 2);
+    CHECK(osal_semaphore_destroy(&held[--count]).ok());
+    osal::stream_buffer<4> rejected;
+    CHECK_FALSE(rejected.valid());
+    CHECK(osal_semaphore_create(&held[count], 0, 1).ok());
+    ++count;
+    while (count != 0)
+    {
+        CHECK(osal_semaphore_destroy(&held[--count]).ok());
+    }
+#endif
+    {
+        osal::stream_buffer<4> streams[9];
+        CHECK(streams[7].valid());
+        CHECK_FALSE(streams[8].valid());
+    }
+    osal::stream_buffer<4> recovered;
+    CHECK(recovered.valid());
 }
 
 TEST_CASE("freertos/stream_buffer: full rejection")

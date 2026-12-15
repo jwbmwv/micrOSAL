@@ -106,9 +106,9 @@ note right of be_fr
   **Native work queue:** ✗ (emulated)
   **ISR semaphore:** ✓
   **Event flags:** ✓ (native xEventGroup)
-  **Stream buffer:** ✓ (xStreamBufferCreate)
+  **Stream buffer:** ✓ (shared SPSC ring)
   **Message buffer:** ✓ (xMessageBufferCreate)
-  **ISR stream buffer:** ✓
+  **ISR stream buffer:** lock-free indices required
 end note
 
 note bottom of be_bm
