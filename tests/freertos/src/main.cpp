@@ -1488,9 +1488,9 @@ TEST_CASE("freertos/notification: set_bits increment and no_overwrite")
 
 TEST_CASE("freertos/delayable_work: schedule and flush executes callback")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped — backend lacks timers");
+        MESSAGE("Skipped - backend does not support delayable work");
         return;
     }
 

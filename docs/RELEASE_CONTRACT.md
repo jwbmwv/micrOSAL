@@ -1,11 +1,39 @@
 # MicrOSAL Release Contract
 
-This document defines the support boundary for MicrOSAL `0.2.1`.
+This document defines the support boundary for MicrOSAL `0.3.0`.
+
+## Upgrading to 0.3.0
+
+The C signatures and public C handle layouts are unchanged from `0.2.1`.
+The C++ `osal::delayable_work` member layout changes: its timer storage is now
+selected at compile time, with no backing timer on unsupported backends.
+Rebuild MicrOSAL and all C++ consumers together; do not mix `0.2.x` and `0.3.0`
+C++ objects or depend on the helper's binary layout. The 0.3 CMake package
+rejects a `0.2` version request.
+
+- **Delayed-work capability:** `delayable_work_backend` and
+  `osal::delayable_work::is_supported` now also require
+  `capabilities<Backend>::can_reclaim_after_start`. Existing timer support and
+  safe timer-to-work-queue handoff requirements still apply. In particular,
+  Zephyr with `CONFIG_SMP=y` and ThreadX do not support this helper.
+- **Unsupported construction:** a delayed-work item stays invalid without
+  creating a timer; `schedule()` returns `not_initialized` and `close()` returns
+  `not_supported`. Use `is_supported` for compile-time branching or
+  `require_support()` to reject unsupported configurations at build time.
+  Applications that previously used delayed work on a non-reclaiming backend
+  must choose a supported configuration or redesign ownership around that
+  backend's timer-lifetime contract.
+- **Configuration consistency:** compile the library and consumers with the
+  same backend and kernel configuration, including Zephyr's `CONFIG_SMP`,
+  because it affects both capability checks and the C++ helper layout.
+  No new backend ABI hooks are introduced.
 
 ## Upgrading to 0.2.1
 
-The C signatures and public handle layouts are unchanged. Rebuild the library
-and consumers together for the updated inline behavior and capability checks.
+These historical notes describe the upgrade from `0.2.0` to `0.2.1`.
+The C signatures and public handle layouts were unchanged. Rebuild the library
+and consumers together for the updated inline behavior and capability checks;
+the additional `0.3.0` migration requirements above also apply.
 
 - **C and C++ event waits:** successful waits return only requested bits that
   matched, before clearing. A failed wait writes zero to a supplied output.
@@ -413,7 +441,13 @@ Zephyr UP timer reclamation runs in task context with interrupts masked.
 On SMP, thread context may reclaim never-started timers only. ISR destruction
 and SMP destruction after start return `not_supported` and retain ownership:
 `k_timer_stop` cannot fence a callback already dispatched on another CPU.
-This also applies to delayed work: do not schedule a transient item on SMP.
+`delayable_work_backend` requires `can_reclaim_after_start`; on Zephyr SMP,
+`delayable_work::is_supported` is therefore false. Constructing the C++ helper
+there leaves it invalid without allocating a timer; scheduling returns
+`not_initialized`, and C helper creation returns `not_supported`. Use a
+reclaimable backend or application-lifetime primitives instead of scheduling
+transient delayed work. The native timer reclamation restrictions still apply
+to direct timers.
 Support for dispatch does not imply that its backing timer can be reclaimed.
 
 ### Operational diagnostics
@@ -504,15 +538,23 @@ of discarding the ceiling contract.
 | Linux and POSIX | Native host OS CMake/doctest suites run by CTest in CI | Does not prove target real-time behavior |
 | RTEMS and INTEGRITY | Hosted POSIX-profile regression suites | Not compiled against RTEMS/INTEGRITY SDKs |
 | Bare-metal | Hosted self-tick/context regression helper | Not a production board/context-switch port |
-| FreeRTOS v11 | POSIX simulation doctest suite in CI | It is not a real interrupt or board validation |
+| FreeRTOS v11 | POSIX simulation doctest suite; static Cortex-M4F kernel/backend cross-build in CI | The cross-build is compile evidence only; neither lane executes on a board or proves ISR timing |
 | ThreadX v6.4.2 | Pinned real SDK, full adapter build and focused Linux/GNU-port runtime suite; CI job configured | Linux-port simulation, not board/ISR/SMP sign-off; started-timer reclamation remains unsupported |
 | NuttX main | `sim/nsh` built-in test application in CI | It does not exercise a deployed board configuration |
-| Zephyr v3.7.0 LTS and v4.5.0 | `native_sim` and nRF52840 Renode ztest CI targets; v4.5 replaces v4.4 | Simulation does not replace physical-device validation; see the coverage document for recorded results |
+| Zephyr v3.7.0 LTS and v4.5.0 | `native_sim` and nRF52840 Renode ztest CI targets; v4.5 additionally runs the two-CPU `qemu_x86_64` SMP profile and publishes Cortex-M4F image section reports | Timer-callback ISR assertions and simulator results are not physical-device qualification; size reports describe the full test image, not OSAL-only cost |
 | PX5, VxWorks, Micrium, ChibiOS, embOS, CMSIS-RTOS v1/v2, and QNX | Documented integration contracts | Required SDKs, BSPs, simulators, or toolchains are not provisioned in GitHub-hosted CI |
 
 The detailed test inventory, known gaps, and backend-specific commands are in
 [`TestCoverage.md`](TestCoverage.md). Backend integration requirements are in
 [`backend_integration.md`](backend_integration.md).
+
+The v0.3 qualification focus is FreeRTOS and Zephyr: both retain hosted/kernel
+simulation coverage, and FreeRTOS adds a static-allocation Cortex-M4F
+cross-build while Zephyr adds an explicit `qemu_x86_64` SMP capability
+regression and kernel timer-expiry ISR checks. These establish reproducible build and simulated
+execution gates, not a declaration of complete physical-board qualification.
+Physical Cortex-M qualification remains outstanding until a named board,
+toolchain, configuration, and passing on-device run are recorded.
 
 ## Release Verification
 

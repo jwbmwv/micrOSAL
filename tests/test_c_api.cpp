@@ -423,27 +423,28 @@ TEST_CASE("c_api: invalid notification action from C preserves state and unlocks
 
 TEST_CASE("c_api: delayable_work schedule / flush / destroy")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
-    {
-        MESSAGE("Skipped — backend lacks timers");
-        return;
-    }
-
     osal_work_queue_handle wq{};
     REQUIRE(osal_c_work_queue_create(&wq, c_api_delayable_wq_stack, sizeof(c_api_delayable_wq_stack), 8U, "c_dw_wq") ==
             OSAL_OK);
 
     std::atomic<int>           count{0};
     osal_delayable_work_handle work{};
-    REQUIRE(osal_c_delayable_work_create(&work, &wq, c_api_delayable_work_cb, &count, "c_dw") == OSAL_OK);
+    const osal_result_t create_rc = osal_c_delayable_work_create(&work, &wq, c_api_delayable_work_cb, &count, "c_dw");
+    if constexpr (osal::delayable_work::is_supported)
+    {
+        REQUIRE(create_rc == OSAL_OK);
+        CHECK(osal_c_delayable_work_schedule(&work, 10U) == OSAL_OK);
+        CHECK(osal_c_delayable_work_pending(&work) == 1);
+        CHECK(osal_c_delayable_work_flush(&work, OSAL_WAIT_FOREVER) == OSAL_OK);
+        CHECK(count.load() == 1);
+        CHECK(osal_c_delayable_work_pending(&work) == 0);
+        CHECK(osal_c_delayable_work_destroy(&work) == OSAL_OK);
+    }
+    else
+    {
+        CHECK(create_rc == OSAL_NOT_SUPPORTED);
+    }
 
-    CHECK(osal_c_delayable_work_schedule(&work, 10U) == OSAL_OK);
-    CHECK(osal_c_delayable_work_pending(&work) == 1);
-    CHECK(osal_c_delayable_work_flush(&work, OSAL_WAIT_FOREVER) == OSAL_OK);
-    CHECK(count.load() == 1);
-    CHECK(osal_c_delayable_work_pending(&work) == 0);
-
-    CHECK(osal_c_delayable_work_destroy(&work) == OSAL_OK);
     CHECK(osal_c_work_queue_destroy(&wq) == OSAL_OK);
 }
 

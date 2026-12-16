@@ -805,6 +805,71 @@ ZTEST(osal_event_flags, test_wait_any_immediate)
 
 ZTEST_SUITE(osal_event_flags, NULL, NULL, NULL, NULL, NULL);
 
+struct zephyr_isr_primitive_context
+{
+    osal::event_flags       events;
+    osal::stream_buffer<16> stream;
+    std::atomic<bool>       was_isr{false};
+    std::atomic<bool>       event_succeeded{false};
+    std::atomic<bool>       stream_succeeded{false};
+};
+
+static K_SEM_DEFINE(z_isr_primitive_done, 0, 1);
+
+static void zephyr_isr_primitive_timer(struct k_timer* timer)
+{
+    auto* context = static_cast<zephyr_isr_primitive_context*>(k_timer_user_data_get(timer));
+    context->was_isr.store(k_is_in_isr(), std::memory_order_relaxed);
+    context->event_succeeded.store(context->events.set_isr(0x01U).ok(), std::memory_order_relaxed);
+    constexpr std::uint8_t value = 0x5AU;
+    context->stream_succeeded.store(context->stream.send_isr(&value, sizeof(value)).ok(), std::memory_order_relaxed);
+    k_sem_give(&z_isr_primitive_done);
+}
+
+// On SMP the kernel can still access the timer after the expiry callback signals completion.
+static K_TIMER_DEFINE(z_isr_primitive_timer, zephyr_isr_primitive_timer, nullptr);
+
+ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
+{
+    if constexpr (!osal::active_capabilities::has_isr_event_flags || !osal::active_capabilities::has_isr_stream_buffer)
+    {
+        ztest_test_skip();
+        return;
+    }
+
+    // A timed-out test must not release objects an in-flight callback can still touch.
+    static zephyr_isr_primitive_context context;
+    zassert_true(context.events.valid(), NULL);
+    zassert_true(context.stream.valid(), NULL);
+    zassert_is_null(k_timer_user_data_get(&z_isr_primitive_timer), "Previous ISR test did not complete");
+    k_timer_user_data_set(&z_isr_primitive_timer, &context);
+    k_timer_start(&z_isr_primitive_timer, K_MSEC(10), K_NO_WAIT);
+
+    osal::event_bits_t observed    = 0U;
+    const auto         wait_status = context.events.wait_any(0x01U, &observed, true, osal::milliseconds{1000});
+    std::uint8_t       received    = 0U;
+    const auto         bytes       = context.stream.receive_for(&received, sizeof(received), osal::milliseconds{1000});
+    if (k_sem_take(&z_isr_primitive_done, K_SECONDS(1)) != 0)
+    {
+        // Leave the context attached so a repeat cannot consume this callback's late signal.
+        k_timer_stop(&z_isr_primitive_timer);
+        zassert_unreachable("Timer callback did not finish publishing its results");
+        return;
+    }
+    k_timer_user_data_set(&z_isr_primitive_timer, nullptr);
+
+    zassert_true(wait_status.ok(), "ISR event set should wake a thread-context waiter");
+    zassert_equal(observed, 0x01U, NULL);
+    zassert_equal(bytes, 1U, "ISR stream send should wake a thread-context receiver");
+    zassert_equal(received, 0x5AU, NULL);
+    zassert_true(context.was_isr.load(std::memory_order_relaxed),
+                 "Zephyr timer expiry callback must execute in interrupt context");
+    zassert_true(context.event_succeeded.load(std::memory_order_relaxed), "ISR event set should succeed");
+    zassert_true(context.stream_succeeded.load(std::memory_order_relaxed), "ISR stream send should succeed");
+}
+
+ZTEST_SUITE(osal_isr_context, NULL, NULL, NULL, NULL, NULL);
+
 // =========================================================================
 // Condition Variable
 // =========================================================================
@@ -1062,6 +1127,23 @@ ZTEST(osal_pools, test_concurrent_creation_reserves_distinct_slots)
     zassert_true(distinct, "concurrent creations must own distinct pool slots");
 }
 
+ZTEST(osal_pools, test_mutex_pool_exhaustion_and_recovery)
+{
+    constexpr std::size_t capacity = CONFIG_MICRO_OSAL_MUTEX_MAX;
+    osal::mutex           mutexes[capacity + 1U];
+
+    for (std::size_t index = 0U; index < capacity; ++index)
+    {
+        zassert_true(mutexes[index].valid(), "all configured mutex slots should be available");
+    }
+    zassert_false(mutexes[capacity].valid(), "creation beyond the configured pool must fail");
+
+    zassert_true(mutexes[0].close().ok(), "closing a live mutex should return its pool slot");
+    osal::mutex recovered;
+    zassert_true(recovered.valid(), "a returned pool slot should be reusable");
+    zassert_true(recovered.close().ok(), NULL);
+}
+
 ZTEST_SUITE(osal_pools, NULL, NULL, NULL, NULL, NULL);
 
 // =========================================================================
@@ -1072,9 +1154,10 @@ static std::atomic<int> g_delayable_count{0};
 
 ZTEST(osal_delayable_work, test_schedule_and_flush)
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
         ztest_test_skip();
+        return;
     }
 
     osal::work_queue wq{z_wq_stack, K_THREAD_STACK_SIZEOF(z_wq_stack), 8U, "z_dwq"};
@@ -1088,6 +1171,22 @@ ZTEST(osal_delayable_work, test_schedule_and_flush)
     zassert_true(work.flush(osal::milliseconds{2000}).ok(), NULL);
     zassert_equal(g_delayable_count.load(std::memory_order_relaxed), 1, NULL);
     zassert_false(work.pending(), NULL);
+}
+
+ZTEST(osal_delayable_work, test_unsupported_timer_reclamation_is_safe)
+{
+    if constexpr (osal::delayable_work::is_supported)
+    {
+        ztest_test_skip();
+        return;
+    }
+
+    osal::work_queue     queue{z_wq_stack, K_THREAD_STACK_SIZEOF(z_wq_stack), 8U, "z_dw_unsupported"};
+    osal::delayable_work work{queue, +[](void*) {}, nullptr, "z_dw_unsupported"};
+    zassert_true(queue.valid(), NULL);
+    zassert_false(work.valid(), "non-reclaiming timer backends must not initialize delayable work");
+    zassert_equal(work.schedule(osal::milliseconds{1}), osal::error_code::not_initialized, NULL);
+    zassert_equal(work.close(), osal::error_code::not_supported, NULL);
 }
 
 ZTEST_SUITE(osal_delayable_work, NULL, NULL, NULL, NULL, NULL);
@@ -1432,17 +1531,20 @@ ZTEST(osal_c_api, test_notification_round_trip)
 
 ZTEST(osal_c_api, test_delayable_work_round_trip)
 {
-    if constexpr (!osal::active_capabilities::has_timer)
-    {
-        ztest_test_skip();
-    }
-
     osal_work_queue_handle wq{};
     zassert_equal(osal_c_work_queue_create(&wq, z_wq_stack, K_THREAD_STACK_SIZEOF(z_wq_stack), 8U, "z_c_dw_wq"),
                   OSAL_OK, NULL);
 
     g_z_c_delayable_count = 0;
     osal_delayable_work_handle work{};
+    if constexpr (!osal::delayable_work::is_supported)
+    {
+        zassert_equal(osal_c_delayable_work_create(&work, &wq, zephyr_c_delayable_cb, &g_z_c_delayable_count, "z_c_dw"),
+                      OSAL_NOT_SUPPORTED, "SMP must reject transient delayable work");
+        osal_c_work_queue_destroy(&wq);
+        return;
+    }
+
     zassert_equal(osal_c_delayable_work_create(&work, &wq, zephyr_c_delayable_cb, &g_z_c_delayable_count, "z_c_dw"),
                   OSAL_OK, NULL);
     zassert_equal(osal_c_delayable_work_schedule(&work, 10U), OSAL_OK, NULL);

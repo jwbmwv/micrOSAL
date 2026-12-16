@@ -142,8 +142,10 @@ Both remain allocation-free:
     `pending[]` arrays.
 - `osal_c_delayable_work_create` stores its timer/mutex/dispatch state directly
     inside the handle and targets a caller-managed work queue.
+- C delayable work requires a backend that can reclaim a timer after start.
+    Creation returns `OSAL_NOT_SUPPORTED` when that lifecycle guarantee is absent.
 - On backends whose timer callbacks may run in ISR context, C delayable work
-    requires ISR-safe `osal_c_work_queue_submit_from_isr` support.
+    also requires ISR-safe `osal_c_work_queue_submit_from_isr` support.
 
 ### C notification example
 

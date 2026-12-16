@@ -10,6 +10,10 @@ and target checks:
 - **FreeRTOS/doctest suite** — single `tests/freertos/src/main.cpp`, built with CMake, run via
   CTest; uses the FreeRTOS-Kernel v11 POSIX simulation port (runs as a Linux process, no emulator
   required).
+- **FreeRTOS Cortex-M4F cross-build** — `tests/freertos/arm_target/` builds the
+  pinned FreeRTOS v11.1.0 kernel and MicrOSAL backend with GCC's `GCC_ARM_CM4F`
+  port and dynamic allocation disabled. This validates target compilation, not
+  a linked application or runtime behavior.
 - **ThreadX/doctest suite** — `tests/threadx/src/main.cpp`, built with CMake
   against a pinned ThreadX v6.4.2 SDK and its Linux/GNU port; the full adapter
   and C bridge are compiled, linked to the real kernel, and exercised under its
@@ -17,8 +21,19 @@ and target checks:
 - **NuttX/doctest suite** — `tests/nuttx/src/main.cpp` built as a NuttX builtin application;
   runs inside the NuttX sim/nsh simulator on x86-64 Linux.
 - **Zephyr/ztest suite** — `tests/zephyr/src/main.cpp` and `portable_features.cpp`, built with Twister or `west build`;
-  targets the Zephyr backend on `native_sim` (Linux process) and `nrf52840dk/nrf52840`
-  (Renode SoC simulation).
+  targets the Zephyr backend on `native_sim` (Linux process), `qemu_x86_64`
+  (two-CPU SMP), and `nrf52840dk/nrf52840` (Renode SoC simulation).
+- The Zephyr suite calls event-flag and stream-buffer ISR APIs from a kernel
+  timer-expiry callback and asserts `k_is_in_isr()`. CI runs the regression on
+  `native_sim` and the nRF52840 Renode model. This verifies kernel ISR-context
+  behavior in those environments, not physical interrupt latency or board
+  qualification.
+- The Zephyr suite exhausts its configured mutex control pool, verifies
+  allocation failure, then checks that closing a mutex makes the slot
+  available again. FreeRTOS simulator tests already cover pool exhaustion and
+  recovery for static and dynamic allocation modes.
+- Zephyr v4.5 CI also runs a two-CPU `qemu_x86_64` profile to test that
+  delayed work is rejected when timer reclamation after start is unsafe.
 - **Zephyr Cortex-M0+ compile check** — a minimal app under
   `tests/zephyr_m0plus/` is built for `nucleo_l073rz` on Zephyr v4.5.0. This
   catches target/compiler and link regressions but does not execute on hardware
@@ -49,8 +64,10 @@ and target checks:
   mismatched, missing/malformed, duplicate, and quoted declarations using
   isolated generated fixtures.
 
-Conformance and concurrency tests are regression evidence. Neither host threads
-nor injected callbacks establish real ISR, SMP, or hardware timing behavior.
+Conformance and concurrency tests are regression evidence. Host threads and
+injected callbacks alone do not establish ISR, SMP, or hardware timing behavior.
+The Zephyr timer callback test checks kernel-reported interrupt context in
+simulation; it is not physical-board ISR evidence.
 The current runner output is authoritative for case/binary counts; historical
 counts below describe previously recorded runs. The current Linux, POSIX,
 hosted RTEMS, INTEGRITY, and bare-metal counts below were refreshed with the
@@ -101,12 +118,14 @@ initialization/close failures and ownership retention, mutex inheritance and
 robust recovery, and actual diagnostics. Lifecycle fault injection wraps
 creation/destruction rather than inferring error preservation from `valid()`.
 
-The 0.2.1 C++20 regression runs cover Linux and POSIX with diagnostics AUTO,
-FreeRTOS V11.1.0 in both allocation modes and both pinned Zephyr releases.
-All four run the same matched-event, poll, timeout, write-rejection, trigger
-and ring-wrap checks. See the backend table below for counts.
+The historical 0.2.1 C++20 regression runs covered Linux and POSIX with
+diagnostics AUTO, FreeRTOS V11.1.0 in both allocation modes and both pinned
+Zephyr releases. Those runs exercised the same matched-event, poll, timeout,
+write-rejection, trigger and ring-wrap checks; they do not validate the new
+0.3.0 delayed-work capability gate or C++ layout. The backend table below
+records the latest available evidence and remaining qualification gaps.
 Previously recorded bare-metal, RTEMS, and INTEGRITY runs each passed **34/34** hosted binaries. Installed-package
-validation requests version `0.2.0` and checks that the 0.2 ABI rejects a `0.0`
+validation now requests version `0.3.0` and checks that the 0.3 ABI rejects a `0.2`
 request. These portable/hosted results do not certify unprovisioned native
 SDKs, real ISR notification, SMP reclamation, or hardware real-time behavior.
 
@@ -145,7 +164,8 @@ environment directly.
 - **Header policy only:** selector/capability compile checks do not compile
   adapter sources or certify a backend.
 - **Hardware:** none of these host/simulator results is physical-board,
-  real-ISR, SMP, or hard-real-time sign-off.
+  physical-ISR, production-SMP, or hard-real-time sign-off. The QEMU x86_64
+  profile is simulated SMP evidence, not hardware qualification.
 
 Eleven configurations are covered by automated builds or runtime suites:
 
@@ -156,13 +176,22 @@ Eleven configurations are covered by automated builds or runtime suites:
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | ✅ 34/34; production threads unsupported |
 | RTEMS | CMake / CTest (doctest) | Hosted POSIX profile; no RTEMS SDK | ✅ 34/34 hosted regressions only |
 | INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profile; no INTEGRITY SDK | ✅ 34/34 hosted regressions only |
-| FreeRTOS v11 | CMake / CTest (doctest) | POSIX sim port (no emulator) | ✅ 68/68 in each of static and dynamic allocation modes |
+| FreeRTOS v11 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | ✅ 68/68 in each simulator allocation mode; target build configured in CI, compile-only |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
-| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ 120/120 locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
-| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; last published 79/79 Renode result predates current suite additions |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ v3.7.0 and v4.5.0 in CI. Targeted ISR and mutex-pool tests pass locally on NCS 3.4.1 / Zephyr 4.4.2; a full local rerun aborted at `osal_condvar.test_wait_for_timeout` |
+| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 122 passed, 1 expected skip locally; [CI passed and stopped QEMU after the ztest verdict](https://github.com/jwbmwv/micrOSAL/actions/runs/49726030168/job/153180641733) |
+| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | v3.7.0 LTS and v4.5.0: 122 passed each before [CI failed on artifact upload](https://github.com/jwbmwv/micrOSAL/actions/runs/49696067536). Physical hardware not tested |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
+
+For each Renode Zephyr image, CI also uploads the `size -A` section report
+from the linked Cortex-M4F test ELF. A local nRF52840 build using NCS v3.4.1 /
+Zephyr 4.4.2 reported 134,992 B FLASH and 85,516 B RAM. These figures measure
+the test application plus the Zephyr kernel and SDK, not an OSAL-only size
+delta or the integrating application's final linker map. FreeRTOS has a
+static target cross-build but does not yet produce a board-linked image-size
+report.
 
 GitHub-hosted CI does not attempt to build these external-integration backends
 because the required SDK/header sets, BSPs, simulators, or toolchains are not
@@ -418,7 +447,7 @@ Legend:
 
 ## Zephyr test suite (`tests/zephyr/src/`)
 
-120 test cases across 28 ztest suites in `main.cpp` and `portable_features.cpp`.
+123 test cases across 29 ztest suites in `main.cpp` and `portable_features.cpp`.
 The current suite includes mailbox,
 notification, delayable-work, object-wait-set, native Zephyr spinlocks,
 shared-emulated barriers, expanded C API coverage, thread
@@ -429,13 +458,16 @@ high-resolution clock coverage, and native Zephyr bus-layer coverage.
 - **`native_sim`** (Zephyr **v3.7.0 LTS**) and **`native_sim/native`**
   (Zephyr **v4.5.0**) — isolated checkouts of both release tags, built with
   the host GCC 13.3 toolchain and C++20, each passed **120/120** cases across
-  **28** suites. The adapter uses the public
+  **28** suites before the current additions. The adapter uses the public
   `k_work_queue_thread_get()` accessor to avoid v4.5 deprecated-member warnings.
-  CI targets v3.7.0 LTS and v4.5.0; these configured lanes are not a claim that
-  CI was dispatched or that the SDK 1.0.1/ARM configurations passed locally.
-  The earlier 119-case suite also passed under Twister on each release.
-- **`nrf52840dk/nrf52840`** (**Renode**) — CI targets v3.7.0 LTS and v4.5.0;
-  the last published local Renode run remains 79/79 on the older v4.3.0 suite.
+- **`qemu_x86_64`** (Zephyr **v4.5.0**, two-CPU SMP) — CI stops QEMU on the
+  final ztest verdict. A failure or a missing verdict fails the job.
+  The local run used the GNU cross-compiler from SDK 0.17.4 with TLS enabled,
+  not CI's SDK 1.0.1. It skipped delayed-work scheduling and passed the
+  unsupported-timer reclamation test.
+- **`nrf52840dk/nrf52840`** (**Renode**) — CI targets v3.7.0 LTS and v4.5.0.
+  The image-size artifact uses `nrf52840dk_nrf52840` because GitHub Actions
+  does not allow `/` in artifact names.
 
 Changed adapter lines passed clang-tidy-18 with the GCC-only
 `-fno-freestanding` and `-fno-reorder-functions` flags removed from a separate
@@ -454,9 +486,10 @@ the original build database and production compiler flags were not altered.
 | `osal_thread` | 7 | Default invalid, create+join, rejected detach preserves joinability, yield, `sleep_for` elapsed check, current/target stack-watermark queries, current/worker introspection queries |
 | `osal_timer` | 6 | Construction, one-shot fires once, periodic fires ≥2×, config, period changes preserve one-shot and restart behavior |
 | `osal_event_flags` | 4 | Construction, set+get, clear, `wait_any` immediate |
+| `osal_isr_context` | 1 | Timer-expiry ISR sets event flags and sends stream data |
 | `osal_condvar` | 4 | Construction, notify-only, cross-thread wait+notify, `wait_for` timeout |
 | `osal_work_queue` | 6 | Construction, submit+flush, config, cancellation retains running slots, timed-out and stale-marker flush isolation |
-| `osal_delayable_work` | 1 | schedule+flush delayed dispatch |
+| `osal_delayable_work` | 2 | Schedule+flush delayed dispatch or safe rejection on SMP |
 | `osal_barrier` | 2 | Count-1 immediate release and two-thread rendezvous through the shared emulation layer |
 | `osal_memory_pool` | 2 | Alloc/free round-trip + count, config construction |
 | `osal_rwlock` | 5 | Basic lock/unlock, concurrent readers, `write_lock_for`, RAII guards |
@@ -471,7 +504,7 @@ the original build database and production compiler flags were not altered.
 | `osal_thread_local_data` | 4 | Construction, initial nullptr, set/get, per-thread isolation |
 | `osal_wait_set` | 3 | Valid in emulated mode, `add` → `not_supported`, `wait` → `not_supported` |
 | `osal_irq_mask_guard` | 2 | Construction and nested interrupt-mask scopes |
-| `osal_pools` | 1 | Concurrent construction reserves distinct pool slots |
+| `osal_pools` | 2 | Concurrent construction reserves distinct pool slots; mutex-pool exhaustion and recovery |
 | `osal_portable_features` | 8 | Event and stream contracts, owned loans, topic routing, checked cancellation lifecycle, event-driven readiness/cancellation, mutex policy/diagnostics, and multi-object waiting |
 
 **Not covered** by the Zephyr suite: `result`/`error_code` smoke test,

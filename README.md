@@ -16,7 +16,7 @@ hosted operating systems.
 
 Compile-time selection eliminates virtual dispatch, not the cost of validation,
 backend calls, synchronization or diagnostics. See the [storage profiles](docs/threading_model.md)
-and [0.2.1 migration notes](docs/RELEASE_CONTRACT.md#upgrading-to-021).
+and [0.3.0 migration notes](docs/RELEASE_CONTRACT.md#upgrading-to-030).
 
 The `osal.hpp` umbrella intentionally omits the optional IRQ-mask guard.
 Include `<osal/irq_mask_guard.hpp>` explicitly when using it; its default
@@ -215,14 +215,15 @@ After installation, use `find_package(microsal CONFIG REQUIRED)` and link
 The legacy installed `MicrOSAL::microsal` target remains available.
 
 ```cmake
-find_package(microsal 0.2.0 CONFIG REQUIRED)
+find_package(microsal 0.3.0 CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE MicrOSAL::OSAL)
 ```
 
 ### Zephyr (west)
 
 CI targets Zephyr **v3.7.0 LTS** and **v4.5.0** on `native_sim` and
-`nrf52840dk/nrf52840` (Renode). The v4.5.0 lane replaces v4.4.0 and uses
+`nrf52840dk/nrf52840` (Renode), with a two-CPU `qemu_x86_64` SMP profile on
+v4.5.0. The v4.5.0 lane replaces v4.4.0 and uses
 Zephyr SDK **1.0.1**, Python **3.12+**, and CMake **3.28+**; the LTS lane
 retains SDK **0.16.8**. See the [integration guide](docs/backend_integration.md#zephyr-version-policy)
 and [test instructions](docs/TestCoverage.md#running-the-zephyr-suite).

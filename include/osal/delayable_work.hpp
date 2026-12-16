@@ -33,6 +33,47 @@
 namespace osal
 {
 
+namespace detail
+{
+
+template<bool Supported>
+class delayable_work_timer_storage;
+
+template<>
+class delayable_work_timer_storage<true>
+{
+public:
+    delayable_work_timer_storage(osal_timer_callback_t callback, void* arg, milliseconds period, timer_mode mode,
+                                 const char* name) noexcept
+        : timer_(callback, arg, period, mode, name)
+    {
+    }
+
+    [[nodiscard]] bool   valid() const noexcept { return timer_.valid(); }
+    [[nodiscard]] result close() noexcept { return timer_.close(); }
+    [[nodiscard]] result start() noexcept { return timer_.start(); }
+    [[nodiscard]] result stop() noexcept { return timer_.stop(); }
+    [[nodiscard]] result set_period(milliseconds period) noexcept { return timer_.set_period(period); }
+
+private:
+    timer timer_;
+};
+
+template<>
+class delayable_work_timer_storage<false>
+{
+public:
+    delayable_work_timer_storage(osal_timer_callback_t, void*, milliseconds, timer_mode, const char*) noexcept {}
+
+    [[nodiscard]] bool   valid() const noexcept { return false; }
+    [[nodiscard]] result close() noexcept { return error_code::not_supported; }
+    [[nodiscard]] result start() noexcept { return error_code::not_supported; }
+    [[nodiscard]] result stop() noexcept { return error_code::not_supported; }
+    [[nodiscard]] result set_period(milliseconds) noexcept { return error_code::not_supported; }
+};
+
+}  // namespace detail
+
 /// @defgroup osal_delayable_work OSAL Delayable Work
 /// @brief Delayed submission of work_queue callbacks.
 /// @{
@@ -42,6 +83,8 @@ namespace osal
 ///          onto a target work queue once the delay expires. The callback
 ///          always executes in work-queue thread context, even on backends
 ///          where timer callbacks may run from ISR context.
+///          Backends that cannot reclaim timers after start do not support this
+///          helper; construction leaves it invalid without creating a timer.
 ///
 ///          The type is intentionally non-copyable and supports at most one
 ///          armed delay at a time.
@@ -72,7 +115,8 @@ public:
     /// @details The queue, callback, and argument must remain valid until all
     ///          submitted work completes and the item is closed. Check valid()
     ///          before scheduling. Timer expiration hands work to the queue;
-    ///          the callback itself runs in worker-thread context.
+    ///          the callback itself runs in worker-thread context. When
+    ///          is_supported is false, this object remains invalid.
     delayable_work(work_queue& queue, work_func_t func, void* arg = nullptr, const char* name = "dw") noexcept
         : queue_(&queue), func_(func), arg_(arg),
           timer_{timer_thunk, this, milliseconds{1}, timer_mode::one_shot, name},
@@ -479,19 +523,19 @@ private:
         return (tick.count() > 0) ? tick : milliseconds{1};
     }
 
-    work_queue*                queue_;
-    work_func_t                func_;
-    void*                      arg_;
-    mutable mutex              mtx_;
-    timer                      timer_;
-    std::atomic<std::uint32_t> state_;
-    std::atomic<std::uint32_t> start_low_{0U};
-    std::atomic<std::uint32_t> start_high_{0U};
-    std::atomic<std::uint32_t> delay_low_{0U};
-    std::atomic<std::uint32_t> delay_high_{0U};
-    std::atomic<std::int32_t>  dispatch_error_;
-    std::atomic<bool>          dispatch_failed_;
-    bool                       valid_{false};
+    work_queue*                                                                  queue_;
+    work_func_t                                                                  func_;
+    void*                                                                        arg_;
+    mutable mutex                                                                mtx_;
+    detail::delayable_work_timer_storage<delayable_work_backend<active_backend>> timer_;
+    std::atomic<std::uint32_t>                                                   state_;
+    std::atomic<std::uint32_t>                                                   start_low_{0U};
+    std::atomic<std::uint32_t>                                                   start_high_{0U};
+    std::atomic<std::uint32_t>                                                   delay_low_{0U};
+    std::atomic<std::uint32_t>                                                   delay_high_{0U};
+    std::atomic<std::int32_t>                                                    dispatch_error_;
+    std::atomic<bool>                                                            dispatch_failed_;
+    bool                                                                         valid_{false};
 };
 
 /// @} // osal_delayable_work

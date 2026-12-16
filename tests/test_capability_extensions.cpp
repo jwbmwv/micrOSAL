@@ -21,6 +21,10 @@ static_assert(osal::queue_element_for_backend<threadx_item, osal::backend_thread
 static_assert(!osal::queue_element_for_backend<oversized_threadx_item, osal::backend_threadx>);
 static_assert(!osal::capabilities<osal::backend_threadx>::can_reclaim_after_start);
 static_assert(!osal::capabilities<osal::backend_px5>::can_reclaim_after_start);
+static_assert(!osal::delayable_work_backend<osal::backend_threadx>);
+static_assert(!osal::delayable_work_backend<osal::backend_px5>);
+static_assert(osal::delayable_work_backend<osal::backend_zephyr> ==
+              osal::capabilities<osal::backend_zephyr>::can_reclaim_after_start);
 static_assert(osal::timer::can_reclaim_after_start == osal::active_capabilities::can_reclaim_after_start);
 
 TEST_CASE("backend extensions report queue limits and timer reclamation policy")

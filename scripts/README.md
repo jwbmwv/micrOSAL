@@ -133,7 +133,7 @@ Output shows the 20 largest symbols by size.
 
 ### Configuration Summary
 
-The build system automatically prints pool configuration at configure time:
+To print pool configuration during CMake configuration, call:
 
 ```cmake
 print_osal_memory_config()

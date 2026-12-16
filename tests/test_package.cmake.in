@@ -17,14 +17,14 @@ endfunction()
 
 checked_command("@CMAKE_COMMAND@" --install "@PROJECT_BINARY_DIR@" --prefix "${prefix}"
     ${config_args})
-set(PACKAGE_FIND_VERSION "0.0.2")
+set(PACKAGE_FIND_VERSION "0.2.0")
 set(PACKAGE_FIND_VERSION_MAJOR 0)
-set(PACKAGE_FIND_VERSION_MINOR 0)
-set(PACKAGE_FIND_VERSION_PATCH 2)
+set(PACKAGE_FIND_VERSION_MINOR 2)
+set(PACKAGE_FIND_VERSION_PATCH 0)
 set(PACKAGE_FIND_VERSION_COUNT 3)
 include("${prefix}/@CMAKE_INSTALL_LIBDIR@/cmake/microsal/microsal-config-version.cmake")
 if(PACKAGE_VERSION_COMPATIBLE)
-    message(FATAL_ERROR "The changed 0.1 ABI must not advertise compatibility with 0.0")
+    message(FATAL_ERROR "The 0.3 ABI must not advertise compatibility with 0.2")
 endif()
 checked_command("@CMAKE_COMMAND@"
     -S "@CMAKE_CURRENT_SOURCE_DIR@/package_consumer"
