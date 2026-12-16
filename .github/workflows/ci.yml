@@ -563,7 +563,34 @@ jobs:
           west build -b "${{ matrix.board }}" \
             modules/lib/microsal/tests/zephyr \
             -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
-          timeout 180 west build -t run
+
+          # QEMU stays up after ztest finishes. GNU timeout forwards TERM to
+          # the whole west process group and bounds runs with no verdict.
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          timeout --kill-after=5s 180s west build -t run </dev/null >"$log" 2>&1 &
+          pid=$!
+          stopped=false
+          while kill -0 "$pid" 2>/dev/null; do
+            if grep -Eq '^PROJECT EXECUTION (SUCCESSFUL|FAILED)[[:space:]]*$' "$log"; then
+              kill "$pid" 2>/dev/null && stopped=true
+              break
+            fi
+            sleep 1
+          done
+          status=0
+          wait "$pid" || status=$?
+          cat "$log"
+
+          if [[ "$stopped" == false && "$status" -ne 0 ]]; then
+            echo "::error::QEMU SMP exited with status $status"
+            exit "$status"
+          fi
+          if ! grep -qx 'PROJECT EXECUTION SUCCESSFUL[[:space:]]*' "$log" ||
+             grep -qx 'PROJECT EXECUTION FAILED[[:space:]]*' "$log"; then
+            echo "::error::Missing or failed ztest verdict on QEMU SMP"
+            exit 1
+          fi
 
       # ---- Cortex-M0+ compile/link check ------------------------------------
       - name: "Build only (Cortex-M0+)"
@@ -579,14 +606,19 @@ jobs:
 
       # ---- Renode boards: build + run directly via Renode -------------------
       - name: "Build & run via Renode (${{ matrix.board }})"
+        id: renode_run
         if: matrix.runner == 'renode'
         run: |
+          # Artifact names cannot contain '/', which board qualifiers use.
+          BOARD="${{ matrix.board }}"
+          echo "board_slug=${BOARD//\//_}" >> "${GITHUB_OUTPUT}"
+
           cd zephyrproject
           export ZEPHYR_BASE=$(pwd)/zephyr
           export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
 
           # Build the firmware
-          west build -b "${{ matrix.board }}" \
+          west build -b "$BOARD" \
                modules/lib/microsal/tests/zephyr \
                -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
 
@@ -630,7 +662,7 @@ jobs:
         if: matrix.runner == 'renode'
         uses: actions/upload-artifact@v4
         with:
-          name: zephyr-image-size-${{ matrix.zephyr_version }}-${{ matrix.board }}
+          name: zephyr-image-size-${{ matrix.zephyr_version }}-${{ steps.renode_run.outputs.board_slug }}
           path: zephyrproject/zephyr_image_size.txt
           if-no-files-found: error
 

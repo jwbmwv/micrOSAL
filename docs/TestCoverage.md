@@ -177,9 +177,9 @@ Eleven configurations are covered by automated builds or runtime suites:
 | FreeRTOS v11 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | ✅ 68/68 in each simulator allocation mode; target build configured in CI, compile-only |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
-| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ 120/120 recorded before current additions; targeted ISR and mutex-pool tests pass locally on NCS 3.4.1 / Zephyr 4.4.2. A full rerun aborted at `osal_condvar.test_wait_for_timeout` before reaching the new tests; pinned upstream CI results pending |
-| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | CI profile configured for v4.5.0; initial result pending |
-| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; new ISR-context checks configured, physical hardware not tested |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ v3.7.0 and v4.5.0 in CI. Targeted ISR and mutex-pool tests pass locally on NCS 3.4.1 / Zephyr 4.4.2; a full local rerun aborted at `osal_condvar.test_wait_for_timeout` |
+| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 122 passed, 1 expected skip locally; [CI timed out after ztest passed](https://github.com/jwbmwv/micrOSAL/actions/runs/49696067536/job/153081510455) |
+| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | v3.7.0 LTS and v4.5.0: 122 passed each before [CI failed on artifact upload](https://github.com/jwbmwv/micrOSAL/actions/runs/49696067536). Physical hardware not tested |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
 
@@ -445,7 +445,7 @@ Legend:
 
 ## Zephyr test suite (`tests/zephyr/src/`)
 
-120 test cases across 28 ztest suites in `main.cpp` and `portable_features.cpp`.
+123 test cases across 29 ztest suites in `main.cpp` and `portable_features.cpp`.
 The current suite includes mailbox,
 notification, delayable-work, object-wait-set, native Zephyr spinlocks,
 shared-emulated barriers, expanded C API coverage, thread
@@ -456,13 +456,16 @@ high-resolution clock coverage, and native Zephyr bus-layer coverage.
 - **`native_sim`** (Zephyr **v3.7.0 LTS**) and **`native_sim/native`**
   (Zephyr **v4.5.0**) — isolated checkouts of both release tags, built with
   the host GCC 13.3 toolchain and C++20, each passed **120/120** cases across
-  **28** suites. The adapter uses the public
+  **28** suites before the current additions. The adapter uses the public
   `k_work_queue_thread_get()` accessor to avoid v4.5 deprecated-member warnings.
-  CI targets v3.7.0 LTS and v4.5.0; these configured lanes are not a claim that
-  CI was dispatched or that the SDK 1.0.1/ARM configurations passed locally.
-  The earlier 119-case suite also passed under Twister on each release.
-- **`nrf52840dk/nrf52840`** (**Renode**) — CI targets v3.7.0 LTS and v4.5.0;
-  the last published local Renode run remains 79/79 on the older v4.3.0 suite.
+- **`qemu_x86_64`** (Zephyr **v4.5.0**, two-CPU SMP) — CI stops QEMU on the
+  final ztest verdict. A failure or a missing verdict fails the job.
+  The local run used the GNU cross-compiler from SDK 0.17.4 with TLS enabled,
+  not CI's SDK 1.0.1. It skipped delayed-work scheduling and passed the
+  unsupported-timer reclamation test.
+- **`nrf52840dk/nrf52840`** (**Renode**) — CI targets v3.7.0 LTS and v4.5.0.
+  The image-size artifact uses `nrf52840dk_nrf52840` because GitHub Actions
+  does not allow `/` in artifact names.
 
 Changed adapter lines passed clang-tidy-18 with the GCC-only
 `-fno-freestanding` and `-fno-reorder-functions` flags removed from a separate
@@ -481,9 +484,10 @@ the original build database and production compiler flags were not altered.
 | `osal_thread` | 7 | Default invalid, create+join, rejected detach preserves joinability, yield, `sleep_for` elapsed check, current/target stack-watermark queries, current/worker introspection queries |
 | `osal_timer` | 6 | Construction, one-shot fires once, periodic fires ≥2×, config, period changes preserve one-shot and restart behavior |
 | `osal_event_flags` | 4 | Construction, set+get, clear, `wait_any` immediate |
+| `osal_isr_context` | 1 | Timer-expiry ISR sets event flags and sends stream data |
 | `osal_condvar` | 4 | Construction, notify-only, cross-thread wait+notify, `wait_for` timeout |
 | `osal_work_queue` | 6 | Construction, submit+flush, config, cancellation retains running slots, timed-out and stale-marker flush isolation |
-| `osal_delayable_work` | 1 | schedule+flush delayed dispatch |
+| `osal_delayable_work` | 2 | Schedule+flush delayed dispatch or safe rejection on SMP |
 | `osal_barrier` | 2 | Count-1 immediate release and two-thread rendezvous through the shared emulation layer |
 | `osal_memory_pool` | 2 | Alloc/free round-trip + count, config construction |
 | `osal_rwlock` | 5 | Basic lock/unlock, concurrent readers, `write_lock_for`, RAII guards |
@@ -498,7 +502,7 @@ the original build database and production compiler flags were not altered.
 | `osal_thread_local_data` | 4 | Construction, initial nullptr, set/get, per-thread isolation |
 | `osal_wait_set` | 3 | Valid in emulated mode, `add` → `not_supported`, `wait` → `not_supported` |
 | `osal_irq_mask_guard` | 2 | Construction and nested interrupt-mask scopes |
-| `osal_pools` | 1 | Concurrent construction reserves distinct pool slots |
+| `osal_pools` | 2 | Concurrent construction reserves distinct pool slots; mutex-pool exhaustion and recovery |
 | `osal_portable_features` | 8 | Event and stream contracts, owned loans, topic routing, checked cancellation lifecycle, event-driven readiness/cancellation, mutex policy/diagnostics, and multi-object waiting |
 
 **Not covered** by the Zephyr suite: `result`/`error_code` smoke test,
