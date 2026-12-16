@@ -807,21 +807,27 @@ ZTEST_SUITE(osal_event_flags, NULL, NULL, NULL, NULL, NULL);
 
 struct zephyr_isr_primitive_context
 {
-    osal::event_flags*       events;
-    osal::stream_buffer<16>* stream;
-    std::atomic<bool>        was_isr{false};
-    std::atomic<bool>        event_succeeded{false};
-    std::atomic<bool>        stream_succeeded{false};
+    osal::event_flags       events;
+    osal::stream_buffer<16> stream;
+    std::atomic<bool>       was_isr{false};
+    std::atomic<bool>       event_succeeded{false};
+    std::atomic<bool>       stream_succeeded{false};
 };
+
+static K_SEM_DEFINE(z_isr_primitive_done, 0, 1);
 
 static void zephyr_isr_primitive_timer(struct k_timer* timer)
 {
     auto* context = static_cast<zephyr_isr_primitive_context*>(k_timer_user_data_get(timer));
     context->was_isr.store(k_is_in_isr(), std::memory_order_relaxed);
-    context->event_succeeded.store(context->events->set_isr(0x01U).ok(), std::memory_order_relaxed);
+    context->event_succeeded.store(context->events.set_isr(0x01U).ok(), std::memory_order_relaxed);
     constexpr std::uint8_t value = 0x5AU;
-    context->stream_succeeded.store(context->stream->send_isr(&value, sizeof(value)).ok(), std::memory_order_relaxed);
+    context->stream_succeeded.store(context->stream.send_isr(&value, sizeof(value)).ok(), std::memory_order_relaxed);
+    k_sem_give(&z_isr_primitive_done);
 }
+
+// On SMP the kernel can still access the timer after the expiry callback signals completion.
+static K_TIMER_DEFINE(z_isr_primitive_timer, zephyr_isr_primitive_timer, nullptr);
 
 ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
 {
@@ -831,28 +837,31 @@ ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
         return;
     }
 
-    osal::event_flags       events;
-    osal::stream_buffer<16> stream;
-    zassert_true(events.valid(), NULL);
-    zassert_true(stream.valid(), NULL);
-
-    zephyr_isr_primitive_context context{&events, &stream};
-    struct k_timer               timer;
-    k_timer_init(&timer, zephyr_isr_primitive_timer, nullptr);
-    k_timer_user_data_set(&timer, &context);
-    k_timer_start(&timer, K_MSEC(10), K_NO_WAIT);
+    // A timed-out test must not release objects an in-flight callback can still touch.
+    static zephyr_isr_primitive_context context;
+    zassert_true(context.events.valid(), NULL);
+    zassert_true(context.stream.valid(), NULL);
+    zassert_is_null(k_timer_user_data_get(&z_isr_primitive_timer), "Previous ISR test did not complete");
+    k_timer_user_data_set(&z_isr_primitive_timer, &context);
+    k_timer_start(&z_isr_primitive_timer, K_MSEC(10), K_NO_WAIT);
 
     osal::event_bits_t observed    = 0U;
-    const auto         wait_status = events.wait_any(0x01U, &observed, true, osal::milliseconds{1000});
+    const auto         wait_status = context.events.wait_any(0x01U, &observed, true, osal::milliseconds{1000});
+    std::uint8_t       received    = 0U;
+    const auto         bytes       = context.stream.receive_for(&received, sizeof(received), osal::milliseconds{1000});
+    if (k_sem_take(&z_isr_primitive_done, K_SECONDS(1)) != 0)
+    {
+        // Leave the context attached so a repeat cannot consume this callback's late signal.
+        k_timer_stop(&z_isr_primitive_timer);
+        zassert_unreachable("Timer callback did not finish publishing its results");
+        return;
+    }
+    k_timer_user_data_set(&z_isr_primitive_timer, nullptr);
+
     zassert_true(wait_status.ok(), "ISR event set should wake a thread-context waiter");
     zassert_equal(observed, 0x01U, NULL);
-
-    std::uint8_t received = 0U;
-    zassert_equal(stream.receive_for(&received, sizeof(received), osal::milliseconds{1000}), 1U,
-                  "ISR stream send should wake a thread-context receiver");
+    zassert_equal(bytes, 1U, "ISR stream send should wake a thread-context receiver");
     zassert_equal(received, 0x5AU, NULL);
-    k_timer_stop(&timer);
-
     zassert_true(context.was_isr.load(std::memory_order_relaxed),
                  "Zephyr timer expiry callback must execute in interrupt context");
     zassert_true(context.event_succeeded.load(std::memory_order_relaxed), "ISR event set should succeed");
