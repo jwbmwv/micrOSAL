@@ -327,6 +327,24 @@ jobs:
         # Timeout generous to allow FreeRTOS scheduler start + all tests
         run: ctest --test-dir build-freertos --output-on-failure --timeout 120
 
+  freertos-arm-static:
+    name: "FreeRTOS v11 static Cortex-M4F cross-build"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install ARM cross compiler
+        run: sudo apt-get update && sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Configure static Cortex-M4F build
+        run: |
+          cmake -S tests/freertos/arm_target -B build-freertos-arm \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/tests/freertos/arm_target/toolchain.cmake"
+
+      - name: Build MicrOSAL and FreeRTOS kernel
+        run: cmake --build build-freertos-arm --parallel --target microsal freertos_kernel
+
   # -------------------------------------------------------------------
   # Apache NuttX (latest main) — sim/nsh on x86_64 Linux
   # -------------------------------------------------------------------
@@ -427,7 +445,7 @@ jobs:
   #   because Renode provides an equal or better fidelity/CI speed ratio.
   # -------------------------------------------------------------------
   zephyr-test:
-    name: "Zephyr validation (${{ matrix.zephyr_version }} / ${{ matrix.board }})"
+    name: "Zephyr validation (${{ matrix.zephyr_version }} / ${{ matrix.board }} / ${{ matrix.runner }})"
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -443,6 +461,12 @@ jobs:
             zephyr_sdk_version: "1.0.1"
             board: native_sim
             runner: native
+            renode_version: ""
+          # ---- x86_64 SMP via QEMU (2 virtual CPUs) -------------------------
+          - zephyr_version: "v4.5.0"
+            zephyr_sdk_version: "1.0.1"
+            board: qemu_x86_64
+            runner: qemu
             renode_version: ""
 
           # ---- nRF52840-DK via Renode (Cortex-M4F SoC model) ----------------
@@ -477,7 +501,8 @@ jobs:
             ccache dfu-util device-tree-compiler wget \
             python3-dev python3-pip python3-setuptools python3-tk \
             python3-wheel python3-venv xz-utils file \
-            make gcc gcc-multilib g++-multilib libsdl2-dev libmagic1
+            make gcc gcc-multilib g++-multilib libsdl2-dev libmagic1 \
+            qemu-system-x86
 
       - name: Install west and Zephyr Python dependencies
         run: pip3 install west
@@ -528,6 +553,18 @@ jobs:
             exit 1
           }
 
+      # ---- SMP target (2 virtual CPUs) --------------------------------------
+      - name: "Build & run (QEMU x86_64 SMP)"
+        if: matrix.runner == 'qemu'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          west build -b "${{ matrix.board }}" \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
+          timeout 180 west build -t run
+
       # ---- Cortex-M0+ compile/link check ------------------------------------
       - name: "Build only (Cortex-M0+)"
         if: matrix.runner == 'build-only'
@@ -554,6 +591,8 @@ jobs:
                -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
 
           ELF="$(pwd)/build/zephyr/zephyr.elf"
+          SIZE_TOOL="${ZEPHYR_SDK_INSTALL_DIR}/arm-zephyr-eabi/bin/arm-zephyr-eabi-size"
+          "${SIZE_TOOL}" -A "${ELF}" | tee zephyr_image_size.txt
           UART_LOG="/tmp/microsal_uart.log"
           rm -f "${UART_LOG}"
 
@@ -586,6 +625,14 @@ jobs:
             echo "::error::Renode run did not complete successfully"
             exit 1
           fi
+
+      - name: Publish Zephyr image size report
+        if: matrix.runner == 'renode'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zephyr-image-size-${{ matrix.zephyr_version }}-${{ matrix.board }}
+          path: zephyrproject/zephyr_image_size.txt
+          if-no-files-found: error
 
       # twister full-discovery run on native_sim / latest Zephyr only
       - name: Run twister full sweep (native_sim + latest Zephyr only)

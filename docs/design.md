@@ -98,10 +98,12 @@ osal::mutex m{mtx_cfg};  // only handle_ + valid_ in RAM (≤ 12 bytes typ.)
 
 micrOSAL provides tools to calculate memory footprint during development:
 
-- **`scripts/memory_footprint.py`**: Analyzes pool configurations and calculates
-  RAM/FLASH usage per backend. Supports custom pool size overrides.
+- **`scripts/memory_footprint.py`**: Estimates selected static RAM costs using
+  assumed per-object sizes and configurable pool counts. It does not measure
+  target `sizeof`, linked firmware FLASH, or a linker map.
 - **`cmake/MemoryReport.cmake`**: CMake integration for build-time memory
-  reporting using `size` and `nm` tools.
+  reporting using `size` and `nm` tools. Reports describe the linked executable
+  supplied by the integrator, including its SDK, startup code, and application.
 
 Example usage:
 ```bash
@@ -111,11 +113,15 @@ Example usage:
 # Calculate queue<uint32_t, 32> memory
 ./scripts/memory_footprint.py --queue 4 32
 
-# Generate build-time memory report
-make memory_reports
 ```
 
-See [`scripts/README.md`](../scripts/README.md) for complete documentation.
+Treat calculator output as an estimate, not a “zero overhead” or firmware-size
+claim. Measure representative object sizes and the final target ELF with the
+same compiler, SDK, configuration, diagnostics mode, and linker settings used
+for deployment. Zephyr CI publishes the Cortex-M4F test image section report;
+that image includes the test application and Zephyr kernel and is not an
+OSAL-only size delta. See [`scripts/README.md`](../scripts/README.md) for
+measurement details.
 
 ### Backward compatibility
 

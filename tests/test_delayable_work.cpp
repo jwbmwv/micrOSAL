@@ -14,9 +14,9 @@ alignas(16) static std::uint8_t dw_stack[65536];
 
 TEST_CASE("delayable_work: construction succeeds")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend cannot safely reclaim delayable-work timers");
         return;
     }
 
@@ -29,9 +29,9 @@ TEST_CASE("delayable_work: construction succeeds")
 
 TEST_CASE("delayable_work: schedule and flush executes callback")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend cannot safely reclaim delayable-work timers");
         return;
     }
 
@@ -56,9 +56,9 @@ TEST_CASE("delayable_work: schedule and flush executes callback")
 
 TEST_CASE("delayable_work: reschedule updates an armed item")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend cannot safely reclaim delayable-work timers");
         return;
     }
 
@@ -81,9 +81,9 @@ TEST_CASE("delayable_work: reschedule updates an armed item")
 
 TEST_CASE("delayable_work: cancel prevents execution while armed")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend cannot safely reclaim delayable-work timers");
         return;
     }
 
@@ -105,9 +105,9 @@ TEST_CASE("delayable_work: cancel prevents execution while armed")
 
 TEST_CASE("delayable_work: reschedule while queued or running reports would_block")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend cannot safely reclaim delayable-work timers");
         return;
     }
 

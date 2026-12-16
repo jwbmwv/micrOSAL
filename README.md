@@ -215,14 +215,15 @@ After installation, use `find_package(microsal CONFIG REQUIRED)` and link
 The legacy installed `MicrOSAL::microsal` target remains available.
 
 ```cmake
-find_package(microsal 0.2.0 CONFIG REQUIRED)
+find_package(microsal 0.3.0 CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE MicrOSAL::OSAL)
 ```
 
 ### Zephyr (west)
 
 CI targets Zephyr **v3.7.0 LTS** and **v4.5.0** on `native_sim` and
-`nrf52840dk/nrf52840` (Renode). The v4.5.0 lane replaces v4.4.0 and uses
+`nrf52840dk/nrf52840` (Renode), with a two-CPU `qemu_x86_64` SMP profile on
+v4.5.0. The v4.5.0 lane replaces v4.4.0 and uses
 Zephyr SDK **1.0.1**, Python **3.12+**, and CMake **3.28+**; the LTS lane
 retains SDK **0.16.8**. See the [integration guide](docs/backend_integration.md#zephyr-version-policy)
 and [test instructions](docs/TestCoverage.md#running-the-zephyr-suite).

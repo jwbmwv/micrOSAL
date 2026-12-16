@@ -10,6 +10,10 @@ and target checks:
 - **FreeRTOS/doctest suite** — single `tests/freertos/src/main.cpp`, built with CMake, run via
   CTest; uses the FreeRTOS-Kernel v11 POSIX simulation port (runs as a Linux process, no emulator
   required).
+- **FreeRTOS Cortex-M4F cross-build** — `tests/freertos/arm_target/` builds the
+  pinned FreeRTOS v11.1.0 kernel and MicrOSAL backend with GCC's `GCC_ARM_CM4F`
+  port and dynamic allocation disabled. This validates target compilation, not
+  a linked application or runtime behavior.
 - **ThreadX/doctest suite** — `tests/threadx/src/main.cpp`, built with CMake
   against a pinned ThreadX v6.4.2 SDK and its Linux/GNU port; the full adapter
   and C bridge are compiled, linked to the real kernel, and exercised under its
@@ -17,8 +21,19 @@ and target checks:
 - **NuttX/doctest suite** — `tests/nuttx/src/main.cpp` built as a NuttX builtin application;
   runs inside the NuttX sim/nsh simulator on x86-64 Linux.
 - **Zephyr/ztest suite** — `tests/zephyr/src/main.cpp` and `portable_features.cpp`, built with Twister or `west build`;
-  targets the Zephyr backend on `native_sim` (Linux process) and `nrf52840dk/nrf52840`
-  (Renode SoC simulation).
+  targets the Zephyr backend on `native_sim` (Linux process), `qemu_x86_64`
+  (two-CPU SMP), and `nrf52840dk/nrf52840` (Renode SoC simulation).
+- The Zephyr suite calls event-flag and stream-buffer ISR APIs from a kernel
+  timer-expiry callback and asserts `k_is_in_isr()`. CI runs the regression on
+  `native_sim` and the nRF52840 Renode model. This verifies kernel ISR-context
+  behavior in those environments, not physical interrupt latency or board
+  qualification.
+- The Zephyr suite exhausts its configured mutex control pool, verifies
+  allocation failure, then checks that closing a mutex makes the slot
+  available again. FreeRTOS simulator tests already cover pool exhaustion and
+  recovery for static and dynamic allocation modes.
+- Zephyr v4.5 CI also runs a two-CPU `qemu_x86_64` profile to test that
+  delayed work is rejected when timer reclamation after start is unsafe.
 - **Zephyr Cortex-M0+ compile check** — a minimal app under
   `tests/zephyr_m0plus/` is built for `nucleo_l073rz` on Zephyr v4.5.0. This
   catches target/compiler and link regressions but does not execute on hardware
@@ -49,8 +64,10 @@ and target checks:
   mismatched, missing/malformed, duplicate, and quoted declarations using
   isolated generated fixtures.
 
-Conformance and concurrency tests are regression evidence. Neither host threads
-nor injected callbacks establish real ISR, SMP, or hardware timing behavior.
+Conformance and concurrency tests are regression evidence. Host threads and
+injected callbacks alone do not establish ISR, SMP, or hardware timing behavior.
+The Zephyr timer callback test checks kernel-reported interrupt context in
+simulation; it is not physical-board ISR evidence.
 The current runner output is authoritative for case/binary counts; historical
 counts below describe previously recorded runs. The current Linux, POSIX,
 hosted RTEMS, INTEGRITY, and bare-metal counts below were refreshed with the
@@ -106,7 +123,7 @@ FreeRTOS V11.1.0 in both allocation modes and both pinned Zephyr releases.
 All four run the same matched-event, poll, timeout, write-rejection, trigger
 and ring-wrap checks. See the backend table below for counts.
 Previously recorded bare-metal, RTEMS, and INTEGRITY runs each passed **34/34** hosted binaries. Installed-package
-validation requests version `0.2.0` and checks that the 0.2 ABI rejects a `0.0`
+validation requests version `0.3.0` and checks that the 0.3 ABI rejects a `0.2`
 request. These portable/hosted results do not certify unprovisioned native
 SDKs, real ISR notification, SMP reclamation, or hardware real-time behavior.
 
@@ -145,7 +162,8 @@ environment directly.
 - **Header policy only:** selector/capability compile checks do not compile
   adapter sources or certify a backend.
 - **Hardware:** none of these host/simulator results is physical-board,
-  real-ISR, SMP, or hard-real-time sign-off.
+  physical-ISR, production-SMP, or hard-real-time sign-off. The QEMU x86_64
+  profile is simulated SMP evidence, not hardware qualification.
 
 Eleven configurations are covered by automated builds or runtime suites:
 
@@ -156,13 +174,22 @@ Eleven configurations are covered by automated builds or runtime suites:
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | ✅ 34/34; production threads unsupported |
 | RTEMS | CMake / CTest (doctest) | Hosted POSIX profile; no RTEMS SDK | ✅ 34/34 hosted regressions only |
 | INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profile; no INTEGRITY SDK | ✅ 34/34 hosted regressions only |
-| FreeRTOS v11 | CMake / CTest (doctest) | POSIX sim port (no emulator) | ✅ 68/68 in each of static and dynamic allocation modes |
+| FreeRTOS v11 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | ✅ 68/68 in each simulator allocation mode; target build configured in CI, compile-only |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
-| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ 120/120 locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
-| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; last published 79/79 Renode result predates current suite additions |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ 120/120 recorded before current additions; targeted ISR and mutex-pool tests pass locally on NCS 3.4.1 / Zephyr 4.4.2. A full rerun aborted at `osal_condvar.test_wait_for_timeout` before reaching the new tests; pinned upstream CI results pending |
+| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | CI profile configured for v4.5.0; initial result pending |
+| Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; new ISR-context checks configured, physical hardware not tested |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
+
+For each Renode Zephyr image, CI also uploads the `size -A` section report
+from the linked Cortex-M4F test ELF. A local nRF52840 build using NCS v3.4.1 /
+Zephyr 4.4.2 reported 134,992 B FLASH and 85,516 B RAM. These figures measure
+the test application plus the Zephyr kernel and SDK, not an OSAL-only size
+delta or the integrating application's final linker map. FreeRTOS has a
+static target cross-build but does not yet produce a board-linked image-size
+report.
 
 GitHub-hosted CI does not attempt to build these external-integration backends
 because the required SDK/header sets, BSPs, simulators, or toolchains are not
