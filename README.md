@@ -16,7 +16,7 @@ hosted operating systems.
 
 Compile-time selection eliminates virtual dispatch, not the cost of validation,
 backend calls, synchronization or diagnostics. See the [storage profiles](docs/threading_model.md)
-and [0.2.1 migration notes](docs/RELEASE_CONTRACT.md#upgrading-to-021).
+and [0.3.0 migration notes](docs/RELEASE_CONTRACT.md#upgrading-to-030).
 
 The `osal.hpp` umbrella intentionally omits the optional IRQ-mask guard.
 Include `<osal/irq_mask_guard.hpp>` explicitly when using it; its default

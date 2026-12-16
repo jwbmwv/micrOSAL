@@ -2,10 +2,38 @@
 
 This document defines the support boundary for MicrOSAL `0.3.0`.
 
+## Upgrading to 0.3.0
+
+The C signatures and public C handle layouts are unchanged from `0.2.1`.
+The C++ `osal::delayable_work` member layout changes: its timer storage is now
+selected at compile time, with no backing timer on unsupported backends.
+Rebuild MicrOSAL and all C++ consumers together; do not mix `0.2.x` and `0.3.0`
+C++ objects or depend on the helper's binary layout. The 0.3 CMake package
+rejects a `0.2` version request.
+
+- **Delayed-work capability:** `delayable_work_backend` and
+  `osal::delayable_work::is_supported` now also require
+  `capabilities<Backend>::can_reclaim_after_start`. Existing timer support and
+  safe timer-to-work-queue handoff requirements still apply. In particular,
+  Zephyr with `CONFIG_SMP=y` and ThreadX do not support this helper.
+- **Unsupported construction:** a delayed-work item stays invalid without
+  creating a timer; `schedule()` returns `not_initialized` and `close()` returns
+  `not_supported`. Use `is_supported` for compile-time branching or
+  `require_support()` to reject unsupported configurations at build time.
+  Applications that previously used delayed work on a non-reclaiming backend
+  must choose a supported configuration or redesign ownership around that
+  backend's timer-lifetime contract.
+- **Configuration consistency:** compile the library and consumers with the
+  same backend and kernel configuration, including Zephyr's `CONFIG_SMP`,
+  because it affects both capability checks and the C++ helper layout.
+  No new backend ABI hooks are introduced.
+
 ## Upgrading to 0.2.1
 
-The C signatures and public handle layouts are unchanged. Rebuild the library
-and consumers together for the updated inline behavior and capability checks.
+These historical notes describe the upgrade from `0.2.0` to `0.2.1`.
+The C signatures and public handle layouts were unchanged. Rebuild the library
+and consumers together for the updated inline behavior and capability checks;
+the additional `0.3.0` migration requirements above also apply.
 
 - **C and C++ event waits:** successful waits return only requested bits that
   matched, before clearing. A failed wait writes zero to a supplied output.

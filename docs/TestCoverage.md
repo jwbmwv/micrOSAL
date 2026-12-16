@@ -118,12 +118,14 @@ initialization/close failures and ownership retention, mutex inheritance and
 robust recovery, and actual diagnostics. Lifecycle fault injection wraps
 creation/destruction rather than inferring error preservation from `valid()`.
 
-The 0.2.1 C++20 regression runs cover Linux and POSIX with diagnostics AUTO,
-FreeRTOS V11.1.0 in both allocation modes and both pinned Zephyr releases.
-All four run the same matched-event, poll, timeout, write-rejection, trigger
-and ring-wrap checks. See the backend table below for counts.
+The historical 0.2.1 C++20 regression runs covered Linux and POSIX with
+diagnostics AUTO, FreeRTOS V11.1.0 in both allocation modes and both pinned
+Zephyr releases. Those runs exercised the same matched-event, poll, timeout,
+write-rejection, trigger and ring-wrap checks; they do not validate the new
+0.3.0 delayed-work capability gate or C++ layout. The backend table below
+records the latest available evidence and remaining qualification gaps.
 Previously recorded bare-metal, RTEMS, and INTEGRITY runs each passed **34/34** hosted binaries. Installed-package
-validation requests version `0.3.0` and checks that the 0.3 ABI rejects a `0.2`
+validation now requests version `0.3.0` and checks that the 0.3 ABI rejects a `0.2`
 request. These portable/hosted results do not certify unprovisioned native
 SDKs, real ISR notification, SMP reclamation, or hardware real-time behavior.
 

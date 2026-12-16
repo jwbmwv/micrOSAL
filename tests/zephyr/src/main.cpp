@@ -1147,6 +1147,7 @@ ZTEST(osal_delayable_work, test_schedule_and_flush)
     if constexpr (!osal::delayable_work::is_supported)
     {
         ztest_test_skip();
+        return;
     }
 
     osal::work_queue wq{z_wq_stack, K_THREAD_STACK_SIZEOF(z_wq_stack), 8U, "z_dwq"};
@@ -1167,6 +1168,7 @@ ZTEST(osal_delayable_work, test_unsupported_timer_reclamation_is_safe)
     if constexpr (osal::delayable_work::is_supported)
     {
         ztest_test_skip();
+        return;
     }
 
     osal::work_queue     queue{z_wq_stack, K_THREAD_STACK_SIZEOF(z_wq_stack), 8U, "z_dw_unsupported"};
