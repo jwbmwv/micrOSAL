@@ -28,7 +28,7 @@
 ///          topic.subscribe_observer([](const std::uint32_t& v) noexcept { ... });
 ///
 ///          topic.publish(99U);       // fans out to queue-subs AND observer-subs
-///          topic.publish_zero_copy(&v); // compatibility copying overload
+///          topic.publish_zero_copy(&v); // copies; see zero_copy_signal for ownership
 ///          @endcode
 ///
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.

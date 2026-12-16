@@ -72,7 +72,7 @@ TEST_CASE("unrepaired robust state becomes explicitly not recoverable")
 }
 #endif
 
-TEST_CASE("C mutex policy descriptor preserves legacy configuration")
+TEST_CASE("C mutex policy descriptor enforces handle lifecycle and status values")
 {
     osal_mutex_handle              handle{};
     const osal_mutex_policy_config config{0, OSAL_MUTEX_PRIORITY_INHERITANCE, OSAL_MUTEX_NON_ROBUST, 0};

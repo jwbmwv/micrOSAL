@@ -1,8 +1,7 @@
 # C Interface Layer
 
-MicrOSAL's primary API is C++20, but a pure-C interface is provided so that
-C modules (drivers, legacy code, mixed-language projects) can use the same
-OSAL primitives without a C++ compiler.
+C11 modules can use MicrOSAL through `osal/osal_c.h`. Compile the caller as C
+and link with the matching C++ library and runtime.
 
 ---
 
@@ -22,7 +21,7 @@ Both C and C++ translation units can include it (guarded by `extern "C"`).
 
 ### Handle layout compatibility
 
-Every C handle (`osal_mutex_handle`, `osal_semaphore_handle`, …) is:
+Backend-backed C handles use a single opaque pointer:
 
 ```c
 typedef struct { void* native; } osal_mutex_handle;
@@ -34,24 +33,21 @@ the two — no copying, no allocation.  Layout compatibility is enforced at
 compile time by `static_assert`s in `osal_c.cpp` that verify matching
 `sizeof` and `alignof` for every handle pair.
 
-`osal_notification_handle` and `osal_delayable_work_handle` are the
-intentional exceptions. `osal_notification_handle` is a composite pure-C helper
+`osal_tls_key_handle` stores a key index and validity flag.
+`osal_notification_handle` is a composite pure-C helper
 struct built from existing C `mutex`/`condvar` handles plus caller-supplied
 slot state. `osal_delayable_work_handle` is a composite helper built from a
-`timer`, `mutex`, `work_queue`, and inline dispatch state, because there is no
-native backend handle to cast to for these portable higher-level helpers.
+timer, mutex, condition variable, borrowed work queue and inline dispatch state.
 
-Initialize handles to zero before first creation (`osal_mutex_handle m = {0};`
-in C, `osal::thread` already does this internally). In particular, creating a
-core resource through a handle which still owns a resource now returns
-`OSAL_ALREADY_EXISTS`. Close/join/detach the existing resource before reuse;
-failed lifecycle calls retain ownership. Never pass an uninitialized or
+Initialize handles to zero before first creation (`osal_mutex_handle m = {0};`).
+Creating a core resource through a handle which still owns a resource returns
+`OSAL_ALREADY_EXISTS`. Destroy, join or detach the existing resource before
+reuse and check the result. Never pass an uninitialized or
 copied owning handle. Apply zero-initialization to composite helper handles
 as well, including their nested primitive handles.
 
-`osal_c_mutex_create_with_policy` accepts a separate policy descriptor without
-changing the legacy `osal_mutex_config` layout. Native defaults preserve the
-previous behavior. Explicit policies are never silently substituted: unsupported
+`osal_c_mutex_create_with_policy` accepts a separate policy descriptor.
+Explicit policies are never silently substituted: unsupported
 requests return `OSAL_NOT_SUPPORTED`. Robust acquisition can return
 `OSAL_OWNER_DIED` **while owning the lock**; repair protected state, call
 `osal_c_mutex_consistent`, then unlock. Unlocking without repair permanently
@@ -60,8 +56,6 @@ tracking; ordinary boolean/convenience locking is unsuitable for robust mutexes.
 
 The delayable-work handle includes a generation-tagged state and split
 deadline fields so stale timer callbacks cannot consume a replacement arm.
-This changes its composite layout: rebuild C and C++ consumers together with
-the library. Backend-backed opaque handle layouts remain unchanged.
 
 ### Error code mapping
 
@@ -102,12 +96,13 @@ which have C linkage but take C++ parameter types.
 
 | Primitive | C functions |
 | --- | --- |
-| **Clock** | `osal_c_clock_monotonic_ms`, `_system_ms`, `_ticks`, `_tick_period_us` |
+| **Clock** | `osal_c_clock_monotonic_ms`, `_system_ms`, `_ticks`, `_tick_period_us`, `_high_resolution_ns`, `_high_resolution_resolution_ns`, `_high_resolution_supported` |
 | **Mutex** | `osal_c_mutex_create`, `_create_with_cfg`, `_create_with_policy`, `_consistent`, `_destroy`, `_lock`, `_try_lock`, `_unlock` |
 | **Diagnostics** | `osal_c_diagnostics_read` reads the shared global resource snapshot |
 | **Semaphore** | `osal_c_semaphore_create`, `_create_with_cfg`, `_destroy`, `_give`, `_give_isr`, `_take`, `_try_take` |
 | **Queue** | `osal_c_queue_create`, `_create_with_cfg`, `_destroy`, `_send`, `_send_isr`, `_receive`, `_receive_isr`, `_peek`, `_count`, `_free` |
 | **Mailbox** | No dedicated C handle; use `osal_c_queue_*` with `capacity = 1` |
+| **Buffers** | `osal_c_stream_buffer_*` and `osal_c_message_buffer_*`: create, create with config, destroy, send, receive, ISR send/receive, available, free space, reset |
 | **Thread** | `osal_c_thread_create`, `_create_with_cfg`, `_join`, `_detach`, `_set_priority`, `_set_affinity`, `_suspend`, `_resume`, `_yield`, `_sleep_ms` |
 | **Timer** | `osal_c_timer_create`, `_create_with_cfg`, `_destroy`, `_start`, `_stop`, `_reset`, `_set_period`, `_is_active` |
 | **Event Flags** | `osal_c_event_flags_create`, `_destroy`, `_set`, `_clear`, `_get`, `_wait_any`, `_wait_all`, `_set_isr` |
@@ -118,25 +113,27 @@ which have C linkage but take C++ parameter types.
 | **Memory Pool** | `osal_c_memory_pool_create`, `_create_with_cfg`, `_destroy`, `_allocate`, `_allocate_timed`, `_deallocate`, `_available` |
 | **Read-Write Lock** | `osal_c_rwlock_create`, `_destroy`, `_read_lock`, `_read_unlock`, `_write_lock`, `_write_unlock` |
 
-**Not covered:**
+Arguments of type `osal_tick_t` use OSAL ticks, not milliseconds. `OSAL_NO_WAIT` polls;
+`OSAL_WAIT_FOREVER` requests an indefinite wait. For task-context queue send,
+queue receive and semaphore take on Linux, POSIX, FreeRTOS and Zephyr, a failed
+poll returns `OSAL_WOULD_BLOCK` and finite expiry returns `OSAL_TIMEOUT`.
+An unsatisfied notification wait returns `OSAL_TIMEOUT` even for a poll.
+ISR entry points require corresponding backend support.
 
-- `wait_set` — its C++ API uses templates and variadic packs that don't
-    translate well to C.
-- `object_wait_set` — the current portable API is C++-only and object-typed.
+Queue storage must be writable and hold at least `item_size * capacity` bytes.
+Stream buffers need `capacity + 1` bytes for the ring. Keep the backing storage
+alive until destruction. The `wait_set` and `object_wait_set` interfaces are C++ only.
 
 ---
 
 ## Notification and Delayable Work in C
-
-The C bridge exposes the same portable higher-level helpers that were added to
-the C++ API:
 
 - `osal_c_notification_*` implements indexed 32-bit notification slots with
     `OVERWRITE`, `NO_OVERWRITE`, `SET_BITS`, and `INCREMENT` actions.
 - `osal_c_delayable_work_*` implements one-shot delayed dispatch onto an
     existing `osal_c_work_queue`.
 
-Both remain allocation-free:
+The helpers use existing primitives and their backend-specific storage:
 
 - `osal_c_notification_create` takes caller-supplied `values[]` and
     `pending[]` arrays.
@@ -150,46 +147,61 @@ Both remain allocation-free:
 ### C notification example
 
 ```c
-uint32_t values[2] = {0};
-uint8_t pending[2] = {0};
-osal_notification_handle note = {0};
+#include <osal/osal_c.h>
 
-osal_c_notification_create(&note, values, pending, 2);
-osal_c_notification_notify(&note, 0x1234U, OSAL_NOTIFICATION_OVERWRITE, 1);
+int main(void)
+{
+    uint32_t values[2] = {0};
+    uint8_t pending[2] = {0};
+    osal_notification_handle note = {0};
+    if (osal_c_notification_create(&note, values, pending, 2) != OSAL_OK)
+        return 1;
 
-uint32_t out = 0;
-osal_c_notification_wait(&note, 1, &out, 0U, 0xFFFFFFFFU, OSAL_NO_WAIT);
-/* out == 0x1234U */
-
-osal_c_notification_destroy(&note);
+    uint32_t out = 0;
+    int ok = osal_c_notification_notify(&note, 0x1234U, OSAL_NOTIFICATION_OVERWRITE, 1) == OSAL_OK &&
+             osal_c_notification_wait(&note, 1, &out, 0U, UINT32_MAX, OSAL_NO_WAIT) == OSAL_OK &&
+             out == 0x1234U;
+    return osal_c_notification_destroy(&note) == OSAL_OK && ok ? 0 : 1;
+}
 ```
 
 ### C delayable-work example
 
+This Linux/POSIX example uses a backend-managed worker stack. On embedded
+targets, supply the stack type, size and alignment required by the backend.
+Flush from a separate task and destroy the work item before its queue.
+
 ```c
-static uint8_t wq_stack[4096];
+#include <osal/osal_c.h>
 
 static void delayed_cb(void* arg)
 {
-        (void)arg;
+    (void)arg;
 }
 
-osal_work_queue_handle wq = {0};
-osal_delayable_work_handle work = {0};
+int main(void)
+{
+    osal_work_queue_handle wq = {0};
+    osal_delayable_work_handle work = {0};
+    if (osal_c_work_queue_create(&wq, NULL, 0, 8, "c_wq") != OSAL_OK)
+        return 1;
 
-osal_c_work_queue_create(&wq, wq_stack, sizeof(wq_stack), 8, "c_wq");
-osal_c_delayable_work_create(&work, &wq, delayed_cb, NULL, "c_dw");
-osal_c_delayable_work_schedule(&work, 10);
-osal_c_delayable_work_flush(&work, OSAL_WAIT_FOREVER);
-osal_c_delayable_work_destroy(&work);
-osal_c_work_queue_destroy(&wq);
+    int ok = osal_c_delayable_work_create(&work, &wq, delayed_cb, NULL, "c_dw") == OSAL_OK;
+    if (ok) {
+        ok = osal_c_delayable_work_schedule(&work, 10) == OSAL_OK &&
+             osal_c_delayable_work_flush(&work, OSAL_WAIT_FOREVER) == OSAL_OK;
+        if (osal_c_delayable_work_destroy(&work) != OSAL_OK)
+            return 1;
+    }
+    return osal_c_work_queue_destroy(&wq) == OSAL_OK && ok ? 0 : 1;
+}
 ```
 
 ---
 
 ## Thread-Local Data (C API)
 
-The C interface now includes TLS key/value functions:
+TLS key/value functions:
 
 ```c
 typedef struct {
@@ -231,19 +243,18 @@ if (osal_c_tls_key_create(&tls) == OSAL_OK)
 
 ## Config Structs (FLASH-Friendly Creation)
 
-Each primitive has a companion `osal_*_config` struct that bundles all
-creation-time parameters.  Declare them as `const` so the linker places
-them in `.rodata` (FLASH):
+The following primitives accept either positional arguments or an
+`osal_*_config` descriptor. Declare descriptors `const` so the linker can
+place them in `.rodata` (FLASH):
 
 ```c
-/* Lives in FLASH — only the handle is in RAM. */
 static const osal_semaphore_config sem_cfg = {
     .initial_count = 0,
     .max_count     = 5
 };
 
 osal_semaphore_handle sem = {0};
-osal_c_semaphore_create_with_cfg(&sem, &sem_cfg);
+osal_result_t status = osal_c_semaphore_create_with_cfg(&sem, &sem_cfg);
 ```
 
 | Config struct | `_create_with_cfg` function |
@@ -255,9 +266,10 @@ osal_c_semaphore_create_with_cfg(&sem, &sem_cfg);
 | `osal_timer_config` | `osal_c_timer_create_with_cfg` |
 | `osal_work_queue_config` | `osal_c_work_queue_create_with_cfg` |
 | `osal_memory_pool_config` | `osal_c_memory_pool_create_with_cfg` |
-
-The original positional `_create` functions remain unchanged for backward
-compatibility.
+| `osal_notification_config` | `osal_c_notification_create_with_cfg` |
+| `osal_delayable_work_config` | `osal_c_delayable_work_create_with_cfg` |
+| `osal_stream_buffer_config` | `osal_c_stream_buffer_create_with_cfg` |
+| `osal_message_buffer_config` | `osal_c_message_buffer_create_with_cfg` |
 
 ---
 
@@ -266,42 +278,33 @@ compatibility.
 ```c
 #include <osal/osal_c.h>
 
-void producer(void* arg)
-{
-    osal_queue_handle* q = (osal_queue_handle*)arg;
-    int val = 42;
-    osal_c_queue_send(q, &val, OSAL_WAIT_FOREVER);
-}
-
 int main(void)
 {
     osal_queue_handle q = {0};
-    osal_c_queue_create(&q, NULL, sizeof(int), 8);
+    int storage[8];
+    if (osal_c_queue_create(&q, storage, sizeof(int), 8) != OSAL_OK)
+        return 1;
 
-    osal_thread_handle thr = {0};
-    osal_c_thread_create(&thr, producer, &q,
-                         OSAL_PRIORITY_NORMAL, 0,
-                         NULL, 0, "prod");
-
-    int out;
-    osal_c_queue_receive(&q, &out, OSAL_WAIT_FOREVER);
-    /* out == 42 */
-
-    osal_c_thread_join(&thr, OSAL_WAIT_FOREVER);
-    osal_c_queue_destroy(&q);
-    return 0;
+    const int value = 42;
+    int out = 0;
+    int ok = osal_c_queue_send(&q, &value, OSAL_NO_WAIT) == OSAL_OK &&
+             osal_c_queue_receive(&q, &out, OSAL_NO_WAIT) == OSAL_OK &&
+             out == value;
+    return osal_c_queue_destroy(&q) == OSAL_OK && ok ? 0 : 1;
 }
 ```
 
 ## Build Integration
 
 The C bridge (`src/common/osal_c.cpp`) is compiled automatically as part of
-the `microsal` static library.  C source files only need to include the
-header and link against `microsal`:
+the `microsal` static library. Enable C and C++ in the consuming CMake
+project so the linker can resolve the C++ runtime. Use the exported target
+to inherit the backend and tick-width definitions:
 
 ```cmake
+find_package(microsal 1.0.0 CONFIG REQUIRED)
 add_executable(my_c_app main.c)
-target_link_libraries(my_c_app PRIVATE microsal)
+target_link_libraries(my_c_app PRIVATE MicrOSAL::OSAL)
 ```
 
 For Zephyr builds the bridge source is added to the `zephyr_library_sources`

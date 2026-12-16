@@ -136,11 +136,40 @@ k_timeout_t to_zephyr_timeout(osal::tick_t t) noexcept
     return K_TICKS(static_cast<k_ticks_t>(ticks > maximum ? maximum : ticks));
 }
 
+// k_sem_give() silently saturates. Protect the actual permit count separately
+// so concurrent task and ISR producers can detect overflow atomically.
+struct zephyr_semaphore
+{
+    struct k_sem wake
+    {
+    };
+    struct k_spinlock lock
+    {
+    };
+    unsigned count{};
+    unsigned max_count{};
+};
+
+osal::result queue_wait_result(int rc) noexcept
+{
+    switch (rc)
+    {
+    case 0:
+        return osal::ok();
+    case -ENOMSG:
+        return osal::error_code::would_block;
+    case -EAGAIN:
+        return osal::error_code::timeout;
+    default:
+        return osal::error_code::unknown;
+    }
+}
+
 }  // namespace
 
 // Accessor macros: Zephyr objects are stored via the handle's native pointer.
 #define ZK_MUTEX(h) static_cast<struct k_mutex*>((h)->native)
-#define ZK_SEM(h) static_cast<struct k_sem*>((h)->native)
+#define ZK_SEM(h) static_cast<zephyr_semaphore*>((h)->native)
 #define ZK_MSGQ(h) static_cast<struct k_msgq*>((h)->native)
 #define ZK_TIMER(h) static_cast<struct k_timer*>((h)->native)
 #define ZK_THREAD(h) static_cast<struct k_thread*>((h)->native)
@@ -245,7 +274,7 @@ namespace
 
 struct k_mutex    zephyr_mutexes[OSAL_ZEPHYR_MAX_MUTEXES];
 bool              zephyr_mutex_used[OSAL_ZEPHYR_MAX_MUTEXES];
-struct k_sem      zephyr_sems[OSAL_ZEPHYR_MAX_SEMS];
+zephyr_semaphore  zephyr_sems[OSAL_ZEPHYR_MAX_SEMS];
 bool              zephyr_sem_used[OSAL_ZEPHYR_MAX_SEMS];
 struct k_msgq     zephyr_queues[OSAL_ZEPHYR_MAX_QUEUES];
 bool              zephyr_queue_used[OSAL_ZEPHYR_MAX_QUEUES];
@@ -726,16 +755,30 @@ extern "C"
     // Semaphore
     // ---------------------------------------------------------------------------
 
-    // Allocates a k_sem from the static pool and calls k_sem_init().
+    // Allocates a bounded semaphore wrapper and its binary wakeup semaphore.
     osal::result osal_semaphore_create(osal::active_traits::semaphore_handle_t* handle, unsigned initial_count,
                                        unsigned max_count) noexcept
     {
-        struct k_sem* s = acquire_from_pool(zephyr_sems, zephyr_sem_used);
+        if (handle == nullptr || max_count == 0U || initial_count > max_count)
+        {
+            return osal::error_code::invalid_argument;
+        }
+
+        zephyr_semaphore* s = acquire_from_pool(zephyr_sems, zephyr_sem_used);
         if (s == nullptr)
         {
             return osal::error_code::out_of_resources;
         }
-        k_sem_init(s, initial_count, max_count);
+
+        const int initialized = k_sem_init(&s->wake, 0U, 1U);
+        if (initialized != 0)
+        {
+            release_to_pool(zephyr_sems, zephyr_sem_used, s);
+            return osal::error_code::unknown;
+        }
+
+        s->count       = initial_count;
+        s->max_count   = max_count;
         handle->native = static_cast<void*>(s);
         return osal::ok();
     }
@@ -751,25 +794,34 @@ extern "C"
         return osal::ok();
     }
 
-    // Calls k_sem_give().
     osal::result osal_semaphore_give(osal::active_traits::semaphore_handle_t* handle) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
-        k_sem_give(ZK_SEM(handle));
+        auto*                  semaphore = ZK_SEM(handle);
+        const k_spinlock_key_t key       = k_spin_lock(&semaphore->lock);
+        if (semaphore->count >= semaphore->max_count)
+        {
+            k_spin_unlock(&semaphore->lock, key);
+            return osal::error_code::overflow;
+        }
+        ++semaphore->count;
+        k_spin_unlock(&semaphore->lock, key);
+
+        k_sem_give(&semaphore->wake);
         return osal::ok();
     }
 
     // Delegates to osal_semaphore_give() — k_sem_give() is ISR-safe on Zephyr.
     osal::result osal_semaphore_give_isr(osal::active_traits::semaphore_handle_t* handle) noexcept
     {
-        // On Zephyr k_sem_give is ISR-safe.
         return osal_semaphore_give(handle);
     }
 
-    // Calls k_sem_take() using the converted k_timeout_t.
+    // The native semaphore is a binary wakeup; the protected count is the
+    // authoritative permit state, including when several waiters are woken.
     osal::result osal_semaphore_take(osal::active_traits::semaphore_handle_t* handle,
                                      osal::tick_t                             timeout_ticks) noexcept
     {
@@ -777,9 +829,40 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        const int rc =
-            k_sem_take(ZK_SEM(handle), to_zephyr_timeout(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        return (rc == 0) ? osal::ok() : osal::error_code::timeout;
+        auto*      semaphore = ZK_SEM(handle);
+        const auto deadline  = sys_timepoint_calc(to_zephyr_timeout(timeout_ticks));
+        for (;;)
+        {
+            const k_spinlock_key_t key = k_spin_lock(&semaphore->lock);
+            if (semaphore->count > 0U)
+            {
+                const bool more = --semaphore->count != 0U;
+                k_spin_unlock(&semaphore->lock, key);
+                // Several gives can coalesce between a waiter's count check and
+                // its native wait. Pass the wake on if another permit is ready.
+                if (more)
+                {
+                    k_sem_give(&semaphore->wake);
+                }
+                return osal::ok();
+            }
+            k_spin_unlock(&semaphore->lock, key);
+            if (timeout_ticks == osal::NO_WAIT)
+            {
+                return osal::error_code::would_block;
+            }
+            const auto remaining = sys_timepoint_timeout(deadline);
+            if (K_TIMEOUT_EQ(remaining, K_NO_WAIT))
+            {
+                return osal::error_code::timeout;
+            }
+            const int rc = k_sem_take(&semaphore->wake, remaining);
+            if (rc != 0)
+            {
+                return (rc == -EAGAIN || rc == -EBUSY) ? osal::result{osal::error_code::timeout}
+                                                       : osal::result{osal::error_code::unknown};
+            }
+        }
     }
 
     // Delegates to osal_semaphore_take() with NO_WAIT.
@@ -830,7 +913,7 @@ extern "C"
         }
         const int rc = k_msgq_put(ZK_MSGQ(handle), const_cast<void*>(item),
                                   to_zephyr_timeout(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        return (rc == 0) ? osal::ok() : osal::error_code::timeout;
+        return queue_wait_result(rc);
     }
 
     // Delegates to osal_queue_send() with NO_WAIT.
@@ -850,7 +933,7 @@ extern "C"
         }
         const int rc = k_msgq_get(ZK_MSGQ(handle), item,
                                   to_zephyr_timeout(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        return (rc == 0) ? osal::ok() : osal::error_code::timeout;
+        return queue_wait_result(rc);
     }
 
     // Delegates to osal_queue_receive() with NO_WAIT.

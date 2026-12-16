@@ -17,6 +17,26 @@ void check_feature(bool condition, const char* description)
 static_assert(osal::active_capabilities::has_cpu_load_stats == IS_ENABLED(CONFIG_THREAD_RUNTIME_STATS));
 static_assert(osal::active_capabilities::has_high_resolution == IS_ENABLED(CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER));
 
+ZTEST(osal_portable_features, test_queue_and_semaphore_contracts)
+{
+    osal_test::verify_queue_and_semaphore_contracts(check_feature);
+}
+
+ZTEST(osal_portable_features, test_notifications)
+{
+    osal_test::verify_notification_contract(check_feature);
+}
+
+ZTEST(osal_portable_features, test_memory_pool_recovery)
+{
+    osal_test::verify_pool_recovery(check_feature);
+}
+
+ZTEST(osal_portable_features, test_timer_lifecycle)
+{
+    osal_test::verify_timer_lifecycle(check_feature);
+}
+
 ZTEST(osal_portable_features, test_event_and_stream_contracts)
 {
     osal_test::verify_event_and_stream_contracts(check_feature);

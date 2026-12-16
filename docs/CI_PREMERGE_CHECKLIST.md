@@ -1,7 +1,6 @@
 # MicrOSAL CI Pre-Merge Checklist
 
 Use this checklist before opening or merging a pull request.
-It mirrors the guardrails in [Agents.md](../Agents.md) and maps directly to current CI lanes.
 
 ## 1) Baseline Gates (always)
 
@@ -29,7 +28,7 @@ TIDY_JOBS=$(nproc) BUILD_DIR=build ./scripts/tidy.sh --warnings-as-errors='*'
 - [ ] clang-tidy rerun from fresh compile database completed.
 - [ ] Public contract docs updated when behavior changed.
 
-### B) Backend implementation change under src/<backend>/
+### B) Backend implementation change under `src/<backend>/`
 
 - [ ] Touched backend path validated.
 - [ ] Hosted Linux regression completed.
@@ -88,7 +87,7 @@ ctest --test-dir build-freertos --output-on-failure
 - [ ] Capability-gated behavior remains explicit (for example high-resolution clock and CPU query support).
 
 Use the isolated-workspace commands in
-[Test Coverage](TestCoverage.md#running-the-zephyr-suite). Do not change another
+[Test Coverage](TestCoverage.md). Do not change another
 project's west manifest or present a newer development checkout as v4.5.0 evidence.
 
 ### ThreadX
@@ -128,11 +127,11 @@ ctest --test-dir build-cxx23 --output-on-failure
 ## Release Confidence Record
 
 - [ ] The pull request identifies a human reviewer for AI-assisted or generated changes.
-- [ ] Validation evidence names the backend, SDK/toolchain version, and runner; compile-only and hosted-profile evidence is not described as target runtime validation.
+- [ ] Validation evidence names the backend, SDK/toolchain version and runner.
+      Distinguish compile-only and hosted profiles from target runtime validation.
 - [ ] Backend maturity and API/ABI stability claims match the published evidence and release contract.
 
-For 1.0-specific criteria, see
-[Release Contract — Readiness Criteria for 1.0](RELEASE_CONTRACT.md#readiness-criteria-for-10).
+Before tagging, verify the [release criteria](RELEASE_CONTRACT.md).
 
 ## 5) Off-Rails Checks (must stay true)
 

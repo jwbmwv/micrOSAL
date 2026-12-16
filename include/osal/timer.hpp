@@ -128,7 +128,7 @@ struct timer_config
 
 /// @brief OSAL software timer.
 /// @details Wraps the backend timer primitive.  Callback is a raw function pointer.
-///          No virtual functions, no heap allocation.
+///          Control storage and callback context depend on the backend.
 class timer
 {
 public:

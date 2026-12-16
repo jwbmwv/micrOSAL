@@ -809,7 +809,9 @@ struct zephyr_isr_primitive_context
 {
     osal::event_flags       events;
     osal::stream_buffer<16> stream;
+    osal::semaphore         permit{osal::semaphore_type::binary, 0U};
     std::atomic<bool>       was_isr{false};
+    std::atomic<bool>       bounded_give{false};
     std::atomic<bool>       event_succeeded{false};
     std::atomic<bool>       stream_succeeded{false};
 };
@@ -820,6 +822,9 @@ static void zephyr_isr_primitive_timer(struct k_timer* timer)
 {
     auto* context = static_cast<zephyr_isr_primitive_context*>(k_timer_user_data_get(timer));
     context->was_isr.store(k_is_in_isr(), std::memory_order_relaxed);
+    context->bounded_give.store(context->permit.checked_isr_give().ok() &&
+                                    context->permit.checked_isr_give() == osal::error_code::overflow,
+                                std::memory_order_relaxed);
     context->event_succeeded.store(context->events.set_isr(0x01U).ok(), std::memory_order_relaxed);
     constexpr std::uint8_t value = 0x5AU;
     context->stream_succeeded.store(context->stream.send_isr(&value, sizeof(value)).ok(), std::memory_order_relaxed);
@@ -831,7 +836,8 @@ static K_TIMER_DEFINE(z_isr_primitive_timer, zephyr_isr_primitive_timer, nullptr
 
 ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
 {
-    if constexpr (!osal::active_capabilities::has_isr_event_flags || !osal::active_capabilities::has_isr_stream_buffer)
+    if constexpr (!osal::active_capabilities::has_isr_event_flags ||
+                  !osal::active_capabilities::has_isr_stream_buffer || !osal::active_capabilities::has_isr_semaphore)
     {
         ztest_test_skip();
         return;
@@ -841,6 +847,7 @@ ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
     static zephyr_isr_primitive_context context;
     zassert_true(context.events.valid(), NULL);
     zassert_true(context.stream.valid(), NULL);
+    zassert_true(context.permit.valid(), NULL);
     zassert_is_null(k_timer_user_data_get(&z_isr_primitive_timer), "Previous ISR test did not complete");
     k_timer_user_data_set(&z_isr_primitive_timer, &context);
     k_timer_start(&z_isr_primitive_timer, K_MSEC(10), K_NO_WAIT);
@@ -864,6 +871,8 @@ ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
     zassert_equal(received, 0x5AU, NULL);
     zassert_true(context.was_isr.load(std::memory_order_relaxed),
                  "Zephyr timer expiry callback must execute in interrupt context");
+    zassert_true(context.bounded_give.load(std::memory_order_relaxed), "ISR give must reject binary overflow");
+    zassert_true(context.permit.try_take() && !context.permit.try_take(), "exactly one ISR permit");
     zassert_true(context.event_succeeded.load(std::memory_order_relaxed), "ISR event set should succeed");
     zassert_true(context.stream_succeeded.load(std::memory_order_relaxed), "ISR stream send should succeed");
 }

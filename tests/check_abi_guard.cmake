@@ -82,6 +82,12 @@ if(NOT result EQUAL 0)
 endif()
 message(STATUS "Matching ABI configuration linked.")
 
+compile_probe(other-minor -DOSAL_ABI_PROBE_OTHER_MINOR)
+link_probe(other-minor result output "${output_dir}/other-minor.o")
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Same-major consumer failed to link:\n${output}")
+endif()
+
 # Link the matching object first so its guard reference cannot hide the
 # mismatched translation unit's reference.
 function(expect_abi_link_failure label guard_symbol)
@@ -104,6 +110,7 @@ foreach(width IN LISTS native_tick_mismatches)
     expect_abi_link_failure("native-tick-width-${width}" "${core_guard_symbol}" -UOSAL_CFG_NATIVE_TICK_BITS
                             "-DOSAL_CFG_NATIVE_TICK_BITS=${width}")
 endforeach()
+expect_abi_link_failure("other-major" "${core_guard_symbol}" -DOSAL_ABI_PROBE_OTHER_MAJOR)
 expect_abi_link_failure("native-tick-width-undefined" "${core_guard_symbol}" -UOSAL_CFG_NATIVE_TICK_BITS)
 expect_abi_link_failure("diagnostics-mode" "${core_guard_symbol}" -UOSAL_CFG_DIAGNOSTICS
                         "-DOSAL_CFG_DIAGNOSTICS=${other_diagnostics}")

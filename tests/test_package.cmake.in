@@ -17,20 +17,30 @@ endfunction()
 
 checked_command("@CMAKE_COMMAND@" --install "@PROJECT_BINARY_DIR@" --prefix "${prefix}"
     ${config_args})
-set(PACKAGE_FIND_VERSION "0.2.0")
-set(PACKAGE_FIND_VERSION_MAJOR 0)
-set(PACKAGE_FIND_VERSION_MINOR 2)
-set(PACKAGE_FIND_VERSION_PATCH 0)
-set(PACKAGE_FIND_VERSION_COUNT 3)
-include("${prefix}/@CMAKE_INSTALL_LIBDIR@/cmake/microsal/microsal-config-version.cmake")
-if(PACKAGE_VERSION_COMPATIBLE)
-    message(FATAL_ERROR "The 0.3 ABI must not advertise compatibility with 0.2")
-endif()
+set(package_version_file "${prefix}/@CMAKE_INSTALL_LIBDIR@/cmake/microsal/microsal-config-version.cmake")
+function(check_package_compatibility major minor patch expected)
+    set(PACKAGE_FIND_VERSION_MAJOR ${major})
+    set(PACKAGE_FIND_VERSION_MINOR ${minor})
+    set(PACKAGE_FIND_VERSION_PATCH ${patch})
+    set(PACKAGE_FIND_VERSION "${major}.${minor}.${patch}")
+    set(PACKAGE_FIND_VERSION_COUNT 3)
+    include("${package_version_file}")
+    if((expected AND NOT PACKAGE_VERSION_COMPATIBLE) OR (NOT expected AND PACKAGE_VERSION_COMPATIBLE))
+        message(FATAL_ERROR "Expected compatibility with ${PACKAGE_FIND_VERSION}: ${expected}")
+    endif()
+endfunction()
+
+math(EXPR prior_major "@PROJECT_VERSION_MAJOR@ - 1")
+math(EXPR next_patch "@PROJECT_VERSION_PATCH@ + 1")
+check_package_compatibility(${prior_major} 0 0 FALSE)
+check_package_compatibility(@PROJECT_VERSION_MAJOR@ @PROJECT_VERSION_MINOR@ ${next_patch} FALSE)
+
 checked_command("@CMAKE_COMMAND@"
     -S "@CMAKE_CURRENT_SOURCE_DIR@/package_consumer"
     -B "${consumer_build}"
     "-DCMAKE_PREFIX_PATH=${prefix}"
     "-DCMAKE_CXX_COMPILER=@CMAKE_CXX_COMPILER@"
+    "-DCMAKE_CXX_STANDARD=@CMAKE_CXX_STANDARD@"
     "-DCMAKE_BUILD_TYPE=${OSAL_TEST_CONFIG}"
     "-DCMAKE_CXX_FLAGS=@CMAKE_CXX_FLAGS@"
     "-DCMAKE_EXE_LINKER_FLAGS=@CMAKE_EXE_LINKER_FLAGS@")

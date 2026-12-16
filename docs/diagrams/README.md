@@ -26,12 +26,12 @@ or the [online server](https://www.plantuml.com/plantuml/uml)).
 | [sequence_ring_buffer.puml](sequence_ring_buffer.puml) | Sequence | Lock-free SPSC ring buffer producer/consumer flow (header-only, no OS) |
 | [memory_layout.puml](memory_layout.puml) | Component | Config / data split — FLASH (.rodata) config structs vs RAM runtime handles |
 
-`emulation_strategy.puml`, `capability_matrix.puml`, `class_diagram.puml`, and `architecture.puml` are tuned for presentation readability using landscape orientation and width scaling.
-`newpage` page breaks were intentionally avoided because the current PlantUML CLI renderer in this environment fails during PNG/SVG generation on these large diagrams when multi-page splits are enabled.
+The large architecture diagrams use landscape orientation and width scaling.
+Keep each on one page for compatibility with the PlantUML CLI renderer.
 
 The core class diagram marks expected-returning APIs as optional. Their exact
 standard-library gates, checked bounded-storage behavior, and compatibility
-limits are defined in the [release contract](../RELEASE_CONTRACT.md#optional-c-features).
+limits are defined in the [release contract](../RELEASE_CONTRACT.md).
 Native Zephyr and hosted fallback classes in the bus diagrams are alternative
 compile-time definitions, not simultaneously selected runtimes.
 
