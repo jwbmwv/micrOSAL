@@ -74,8 +74,13 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
   build, then executed as a test.
 - An installed-package consumer builds and runs with `MicrOSAL::OSAL` and
   its `MicrOSAL::microsal` alias. Package checks reject an older major and a
-  newer patch request. Linux link probes accept a different minor and reject
-  major, tick-width, diagnostics and message-length type mismatches.
+  newer patch request, and the installed tree is relocated before consumer
+  configuration. The package test also builds and runs a pure-C11 consumer.
+- Linux x86-64 checks public C structure layouts/enumerations and representative
+  C++20 type layouts against the checked-in 1.0.0 ABI snapshot. This profile
+  catches accidental drift; it does not certify every target ABI.
+- Linux link probes accept a different minor and reject major, tick-width,
+  diagnostics and message-length type mismatches.
 - Wait-set tests own pipes rather than assuming stdin is epoll-compatible.
 - Standalone configuration rejects version drift across the public header,
   CMake project, and Doxyfile. A hosted CTest script exercises matching,
@@ -132,7 +137,7 @@ GCC 13.3, C++20 and default diagnostics unless noted.
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
-| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 45/45; C++20 AUTO |
+| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 47/47; C++20 AUTO |
 | POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43; C++20 AUTO |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | Hosted regressions; production threads unsupported |
 | RTEMS / INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profiles | No native SDK validation |
@@ -397,7 +402,7 @@ Legend:
 | Thread task notification | `test_thread.cpp` | ⚠️ | Unsupported on Linux; native `xTaskNotify` round-trip on FreeRTOS; no embOS task-event coverage |
 | `osal::osal_bus` | `tests/bus/test_osal_signal_backends.cpp` | ✅ | Hosted generic, delegated and Zephyr-tagged channels; native Zephyr `k_msgq` channel |
 | `osal::osal_signal` | `tests/bus/test_osal_signal_lcd.cpp`, `tests/bus/test_osal_signal_backends.cpp` | ✅ | Subscribe/unsubscribe, fan-out, FIFO ordering, full-queue drop semantics, delegated backend compilation, and native Zephyr pub/sub publish/receive are covered |
-| `osal::osal_signal_premium` | `tests/bus/test_osal_signal_premium.cpp`, `tests/bus/test_osal_signal_backends.cpp`, `tests/bus/test_owned_pubsub.cpp` | ✅ | Mock/Zephyr observers, copying raw-pointer overload, typed registry routing and separate owned-loan transport |
+| `osal::osal_signal_premium` | `tests/bus/test_osal_signal_premium.cpp`, `tests/bus/test_osal_signal_backends.cpp`, `tests/bus/test_owned_pubsub.cpp` | ✅ | Mock/Zephyr observers, value-copy publication, typed registry routing and separate owned-loan transport |
 
 ---
 

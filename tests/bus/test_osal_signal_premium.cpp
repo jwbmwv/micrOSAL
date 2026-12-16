@@ -8,7 +8,6 @@
 ///   - Multiple observers receive independent callbacks
 ///   - Observer table capacity limit
 ///   - publish() fans out to both queue-subscribers AND observers
-///   - publish_zero_copy() falls back to copy on non-zero-copy backends
 ///   - route_to() without a bound registry returns false
 ///   - Premium capability flags on mock backend
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -175,10 +174,10 @@ TEST_CASE("osal_signal_premium: publish reaches queue-subscriber AND observer")
 }
 
 // ---------------------------------------------------------------------------
-// publish_zero_copy
+// Publish
 // ---------------------------------------------------------------------------
 
-TEST_CASE("osal_signal_premium: publish_zero_copy with valid pointer")
+TEST_CASE("osal_signal_premium: publish fans out to queue and observer")
 {
     reset_observers();
     MockTopic topic;
@@ -187,8 +186,7 @@ TEST_CASE("osal_signal_premium: publish_zero_copy with valid pointer")
     REQUIRE(topic.subscribe(sub));
     REQUIRE(topic.subscribe_observer(obs_a));
 
-    std::uint32_t msg{123U};
-    REQUIRE(topic.publish_zero_copy(&msg));
+    REQUIRE(topic.publish(123U));
 
     std::uint32_t val{0U};
     REQUIRE(topic.try_receive(sub, val));
@@ -196,12 +194,6 @@ TEST_CASE("osal_signal_premium: publish_zero_copy with valid pointer")
     CHECK(g_obs_a_last == 123U);
 
     (void)topic.unsubscribe(sub);
-}
-
-TEST_CASE("osal_signal_premium: publish_zero_copy nullptr returns false")
-{
-    MockTopic topic;
-    CHECK_FALSE(topic.publish_zero_copy(nullptr));
 }
 
 // ---------------------------------------------------------------------------

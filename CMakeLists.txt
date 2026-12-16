@@ -98,6 +98,8 @@ set_property(CACHE OSAL_BACKEND PROPERTY STRINGS
 
 option(OSAL_BUILD_TESTS     "Build OSAL unit tests"    OFF)
 option(OSAL_BUILD_EXAMPLES  "Build OSAL examples"      OFF)
+option(OSAL_BUILD_STRESS_TESTS "Build Linux resource stress tests" OFF)
+option(OSAL_BUILD_BENCHMARKS "Build Linux microbenchmarks" OFF)
 option(OSAL_REQUIRE_STD_EXPECTED
     "Require std::expected adapters in the selected compiler/standard-library configuration"
     OFF)
@@ -398,6 +400,10 @@ install(DIRECTORY include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
 
+install(FILES LICENSE NOTICE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/microsal
+)
+
 install(EXPORT microsal-config
     FILE microsal-targets.cmake
     NAMESPACE  MicrOSAL::
@@ -419,4 +425,11 @@ endif()
 
 if(OSAL_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(OSAL_BUILD_BENCHMARKS)
+    if(NOT _OSAL_BACKEND_UPPER STREQUAL "LINUX")
+        message(FATAL_ERROR "OSAL_BUILD_BENCHMARKS is currently supported only with OSAL_BACKEND=LINUX.")
+    endif()
+    add_subdirectory(benchmarks)
 endif()

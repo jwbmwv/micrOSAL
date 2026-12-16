@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 set(prefix "@CMAKE_CURRENT_BINARY_DIR@/package-prefix")
+set(relocated_prefix "@CMAKE_CURRENT_BINARY_DIR@/package-prefix-relocated")
 set(consumer_build "@CMAKE_CURRENT_BINARY_DIR@/package-consumer")
 set(config_args)
 set(ctest_config_args)
@@ -18,6 +19,11 @@ endfunction()
 checked_command("@CMAKE_COMMAND@" --install "@PROJECT_BINARY_DIR@" --prefix "${prefix}"
     ${config_args})
 set(package_version_file "${prefix}/@CMAKE_INSTALL_LIBDIR@/cmake/microsal/microsal-config-version.cmake")
+foreach(license LICENSE NOTICE)
+    if(NOT EXISTS "${prefix}/@CMAKE_INSTALL_DATADIR@/licenses/microsal/${license}")
+        message(FATAL_ERROR "Installed package is missing ${license}.")
+    endif()
+endforeach()
 function(check_package_compatibility major minor patch expected)
     set(PACKAGE_FIND_VERSION_MAJOR ${major})
     set(PACKAGE_FIND_VERSION_MINOR ${minor})
@@ -35,6 +41,9 @@ math(EXPR next_patch "@PROJECT_VERSION_PATCH@ + 1")
 check_package_compatibility(${prior_major} 0 0 FALSE)
 check_package_compatibility(@PROJECT_VERSION_MAJOR@ @PROJECT_VERSION_MINOR@ ${next_patch} FALSE)
 
+file(REMOVE_RECURSE "${relocated_prefix}")
+checked_command("@CMAKE_COMMAND@" -E rename "${prefix}" "${relocated_prefix}")
+set(prefix "${relocated_prefix}")
 checked_command("@CMAKE_COMMAND@"
     -S "@CMAKE_CURRENT_SOURCE_DIR@/package_consumer"
     -B "${consumer_build}"

@@ -9,6 +9,7 @@ Use this checklist before opening or merging a pull request.
 - [ ] The independent `bus-test` gate passes.
 - [ ] Core clang-tidy pass succeeds.
 - [ ] Header, CMake, and Doxygen versions agree (checked automatically during standalone configuration).
+- [ ] Default Linux ABI baseline checks pass.
 
 Commands:
 
@@ -165,6 +166,7 @@ Current workflow jobs in [.github/workflows/ci.yml](../.github/workflows/ci.yml)
 - format-check
 - build-test
 - bus-test
+- stress-test
 - cxx23-test
 - cxx26-test (advisory, non-blocking; requires native `std::inplace_vector`)
 - clang-tidy

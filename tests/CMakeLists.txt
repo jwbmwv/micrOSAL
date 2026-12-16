@@ -143,6 +143,13 @@ add_test(NAME test_c_api COMMAND test_c_api)
 # ---------------------------------------------------------------------------
 add_subdirectory(bus)
 
+if(OSAL_BUILD_STRESS_TESTS)
+    if(NOT OSAL_BACKEND STREQUAL "LINUX")
+        message(FATAL_ERROR "OSAL_BUILD_STRESS_TESTS is currently supported only with OSAL_BACKEND=LINUX.")
+    endif()
+    add_subdirectory(stress)
+endif()
+
 if(OSAL_BACKEND STREQUAL "LINUX" OR OSAL_BACKEND STREQUAL "POSIX")
     add_test(NAME test_version_consistency
         COMMAND ${CMAKE_COMMAND} "-DOSAL_TEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
@@ -159,6 +166,29 @@ if(OSAL_BACKEND STREQUAL "LINUX" OR OSAL_BACKEND STREQUAL "POSIX")
                 "-DNATIVE_TICK_BITS=${_OSAL_NATIVE_TICK_BITS}"
                 "-DDIAGNOSTICS=${OSAL_DIAGNOSTICS}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/check_abi_guard.cmake")
+    endif()
+    if(OSAL_BACKEND STREQUAL "LINUX" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        add_executable(test_c_abi_snapshot abi/c_abi_snapshot.c)
+        target_include_directories(test_c_abi_snapshot PRIVATE "${PROJECT_SOURCE_DIR}/include")
+        target_compile_definitions(test_c_abi_snapshot PRIVATE OSAL_CFG_TICK_TYPE_U32)
+        set_target_properties(test_c_abi_snapshot PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+        add_test(NAME test_c_abi_baseline
+            COMMAND ${CMAKE_COMMAND}
+                "-DEXECUTABLE=$<TARGET_FILE:test_c_abi_snapshot>"
+                "-DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi_x86_64_linux.txt"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/abi/compare_abi_snapshot.cmake")
+
+        if(OSAL_TICK_WIDTH STREQUAL "32" AND OSAL_NATIVE_TICK_BITS STREQUAL "AUTO" AND
+           OSAL_DIAGNOSTICS STREQUAL "AUTO" AND (NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD STREQUAL "20"))
+            add_executable(test_cxx_abi_snapshot abi/cxx_abi_snapshot.cpp)
+            target_link_libraries(test_cxx_abi_snapshot PRIVATE microsal)
+            add_test(NAME test_cxx_abi_baseline
+                COMMAND ${CMAKE_COMMAND}
+                    "-DEXECUTABLE=$<TARGET_FILE:test_cxx_abi_snapshot>"
+                    "-DBASELINE=${CMAKE_CURRENT_SOURCE_DIR}/abi/cxx_abi_x86_64_linux.txt"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/abi/compare_abi_snapshot.cmake")
+        endif()
     endif()
     osal_add_test(test_mutex_policy test_mutex_policy.cpp)
     osal_add_test(test_backend_conformance test_backend_conformance.cpp)

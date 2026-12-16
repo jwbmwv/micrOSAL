@@ -110,6 +110,27 @@ jobs:
         if: matrix.run_tests
         run: ctest --test-dir build --output-on-failure --timeout 60
 
+  stress-test:
+    name: "Linux resource stress"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: |
+          cmake -B build-stress \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOSAL_BACKEND=LINUX \
+            -DOSAL_BUILD_TESTS=ON \
+            -DOSAL_BUILD_STRESS_TESTS=ON
+
+      - name: Build stress test
+        run: cmake --build build-stress --parallel --target test_resource_stress
+
+      - name: Run stress test
+        run: ctest --test-dir build-stress --output-on-failure -L stress --timeout 60
+
   cxx23-test:
     name: "Build & Test (C++23 expected APIs)"
     runs-on: ubuntu-24.04

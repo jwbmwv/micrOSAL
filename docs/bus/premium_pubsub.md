@@ -10,7 +10,7 @@ virtual dispatch, RTTI, or helper-managed heap allocation.
 
 | Transport | Ownership / capabilities |
 | --- | --- |
-| `osal_signal` and `osal_signal_premium` | Copy each payload into subscriber queues. `publish_zero_copy(T*)` is a **copying** overload, not an ownership transfer. |
+| `osal_signal` and `osal_signal_premium` | Copy each payload into subscriber queues. |
 | `zero_copy_signal<T, M, P, N>` | Portable owned transport. `zero_copy == true`; queues transport pool indices, never payloads. |
 | `topic_registry<T, N>` | Portable routing of copying `publish(const T&)` topics, not backend-native routing or owned-loan routing. |
 
@@ -35,13 +35,6 @@ itself or modify registration without deadlock. Removal prevents *future*
 snapshots, not callbacks already captured by another publisher. Callback code and
 any externally referenced state must outlive those in-flight callbacks. Native
 backends retain their observer semantics. Callbacks must not throw or block.
-
-### Copying `publish_zero_copy(T*)`
-
-The premium raw-pointer overload checks for null and calls `publish(*ptr)`.
-It cannot safely acquire ownership of arbitrary caller memory. The pointer is
-borrowed only for the synchronous call; no payload lifetime extension occurs.
-Use `zero_copy_signal` for ownership transfer.
 
 ### Real zero-copy ownership
 

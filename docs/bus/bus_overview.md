@@ -7,7 +7,8 @@ existing MicrOSAL primitives.
 | --- | --- | --- |
 | Point-to-point | `osal::osal_bus<T, Capacity, BackendTag>` | Implemented on the generic backend and all delegated backends |
 | LCD pub/sub | `osal::osal_signal<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Implemented on the generic backend and all delegated backends |
-| Premium wrapper | `osal::osal_signal_premium<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Typed registry routing and observer hooks; `publish_zero_copy(T*)` copies. Use `osal::zero_copy_signal` for owned loans. |
+| Premium wrapper | `osal::osal_signal_premium<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Typed registry routing and observer hooks. Use `osal::zero_copy_signal` for owned loans. |
+| Owned zero-copy pub/sub | `osal::zero_copy_signal<T, MaxSubscribers, PerSubCapacity, PoolCapacity>` | Bounded producer/read loans; transfers payload ownership without queue copies |
 
 ## Current Backend Status
 

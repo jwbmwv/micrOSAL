@@ -23,8 +23,11 @@ package "Implemented Runtime" {
 
 package "Premium Helpers" {
     component "portable observer table" as OBS
-    component "publish_zero_copy()\ncopy fallback today" as ZCOPY
-    component "route_to()\nstub today" as ROUTE
+    component "typed registry routing" as ROUTE
+}
+
+package "Portable Owned Transport" {
+    component "zero_copy_signal\nowned-loan publish/receive" as ZCOPY
 }
 
 package "Native Zephyr Runtime (OSAL_BACKEND_ZEPHYR)" {
@@ -42,6 +45,8 @@ Producer --> BUS : try_send() / send()
 Producer --> SIGNAL : publish()
 Subscriber --> SIGNAL : subscribe() / receive()
 Observer --> PREMIUM : subscribe_observer()
+Producer --> ZCOPY : try_loan() / publish_zero_copy()
+Subscriber --> ZCOPY : receive_loan()
 
 PREMIUM --> SIGNAL : extends API
 SIGNAL --> GEN : canonical runtime
@@ -58,7 +63,6 @@ MOCK --> GEN : reuses runtime
 PREMIUM --> OBS : portable callbacks
 PREMIUM --> ZEP : native observer hooks
 PREMIUM --> MOCK : mock observer hooks
-PREMIUM --> ZCOPY
 PREMIUM --> ROUTE
 ZEP --> ZQUEUE : direct k_msgq calls
 ZEP --> ZOBS : register / snapshot / dispatch

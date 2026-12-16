@@ -237,6 +237,51 @@ for the full build recipe.
 
 ---
 
+## Core Examples
+
+The Linux-hosted core examples demonstrate queue producer/consumer handoff,
+deadline-based periodic work, and cooperative shutdown:
+
+```bash
+cmake -B build-examples -DOSAL_BACKEND=LINUX -DOSAL_BUILD_EXAMPLES=ON
+cmake --build build-examples --parallel
+./build-examples/examples/core/example_producer_consumer
+./build-examples/examples/core/example_periodic_worker
+./build-examples/examples/core/example_graceful_shutdown
+```
+
+These examples use host-managed thread stacks. Embedded applications must
+provide stack storage and satisfy the selected backend's thread requirements.
+
+---
+
+## Stress Tests and Benchmarks
+
+The bounded Linux stress test transfers 200,000 ordered queue items and repeats
+10,000 mutex/semaphore lifecycles:
+
+```bash
+cmake -B build-stress -DOSAL_BACKEND=LINUX -DOSAL_BUILD_TESTS=ON \
+    -DOSAL_BUILD_STRESS_TESTS=ON
+cmake --build build-stress --target test_resource_stress --parallel
+ctest --test-dir build-stress --output-on-failure -L stress
+```
+
+Opt-in microbenchmarks compare uncontended OSAL operations with standard
+library counterparts:
+
+```bash
+cmake -B build-bench -DOSAL_BACKEND=LINUX -DOSAL_BUILD_BENCHMARKS=ON
+cmake --build build-bench --target microsal_benchmarks --parallel
+./build-bench/benchmarks/microsal_benchmarks
+```
+
+Record CPU, kernel, compiler, build type, diagnostics mode, and tick width
+alongside results. These hosted measurements are comparative samples, not
+embedded timing guarantees or target qualification.
+
+---
+
 ## Running the tests
 
 ### Linux / POSIX (doctest, CTest)

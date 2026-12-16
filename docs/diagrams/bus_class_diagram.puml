@@ -79,11 +79,18 @@ namespace osal {
         +subscribe_observer(fn : observer_fn) : bool
         +unsubscribe_observer(fn : observer_fn) : bool
         +publish(msg : T) : bool
-        +publish_zero_copy(ptr : T*) : bool
         +route_to(dest : signal_id, msg : T) : bool
         +observer_count() : size_t
         -observers_ : observer_fn[MaxSubscribers]
         -observer_count_ : size_t
+    }
+
+    class "zero_copy_signal<T,N,M,P>" as ZeroCopySignal {
+        +try_loan() : producer_loan
+        +subscribe(out_id : subscriber_id&) : bool
+        +publish_zero_copy(loan : producer_loan&&) : publish_result
+        +receive_loan(id : subscriber_id, out : read_loan&) : bool
+        +unsubscribe(id : subscriber_id) : bool
     }
 
     class "osal_signal_capabilities<BackendTag>" as Caps {

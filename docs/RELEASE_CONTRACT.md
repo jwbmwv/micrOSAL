@@ -33,6 +33,10 @@ identifies the interface; it does not certify a particular device or RTOS.
   They cannot check every option or protect pure-C translation units.
   Compile the library and all consumers with matching settings, including
   `FreeRTOSConfig.h` or Zephyr Kconfig (`CONFIG_SMP` affects delayed-work storage).
+- **Recorded baseline:** Linux x86-64 CI compares public C layouts and
+  enumerations plus representative C++20 type layouts against a checked-in
+  1.0.0 snapshot. This is a regression sentinel for that profile, not a
+  substitute for testing ABI compatibility on each supported target ABI.
 - **CMake packages:** a minimum version request accepts an equal or newer
   version in the same major series. Package selection does not establish
   target or configuration compatibility.
@@ -295,9 +299,8 @@ not fail CI. Adding this job is not itself a recorded successful C++26 run.
 
 ### Ownership and routing
 
-Queue-based pub/sub copies values, including the raw-pointer
-`publish_zero_copy` overload. Genuine
-zero-copy is a separate bounded owned-loan transport: a producer exclusively
+Queue-based pub/sub copies values through `publish()`. Genuine zero-copy is a
+separate bounded owned-loan transport: a producer exclusively
 owns writable pool storage until publication; subscribers receive immutable
 loans referring to that same payload. The pool and transport must outlive every
 outstanding loan. A slow subscriber can exhaust the pool; exhaustion and
