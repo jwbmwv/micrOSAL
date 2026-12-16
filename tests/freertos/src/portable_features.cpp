@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <doctest/doctest.h>
+#include "../../portable_feature_checks.hpp"
 #include <FreeRTOS.h>
 
-#include "../../portable_feature_checks.hpp"
+static_assert(osal::active_capabilities::has_thread_suspend_resume == (INCLUDE_vTaskSuspend == 1));
+static_assert(osal::active_capabilities::has_dynamic_thread_priority == (INCLUDE_vTaskPrioritySet == 1));
 
 namespace
 {
@@ -13,6 +15,11 @@ void check_feature(bool condition, const char* description)
     CHECK_MESSAGE(condition, doctest::String{description});
 }
 }  // namespace
+
+TEST_CASE("FreeRTOS portable features: event and stream contracts")
+{
+    osal_test::verify_event_and_stream_contracts(check_feature);
+}
 
 TEST_CASE("FreeRTOS portable features: owned zero-copy loans")
 {

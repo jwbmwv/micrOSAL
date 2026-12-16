@@ -3,7 +3,7 @@
 ## Overview
 
 The Micro Operating System Abstraction Layer (OSAL) provides a thin,
-zero-cost interface built on MicrOSAL's required C++ feature set across
+compile-time-selected interface built on MicrOSAL's required C++ feature set across
 seventeen backends:
 
 | Backend | Target | File |
@@ -670,8 +670,8 @@ there is intentionally no dedicated mailbox handle in the C bridge.
 ## Stream Buffer
 
 `osal::stream_buffer<N, TriggerLevel>` provides a byte-oriented, blocking
-single-producer / single-consumer (SPSC) ring buffer modelled on FreeRTOS
-`xStreamBuffer` semantics.
+single-producer / single-consumer (SPSC) ring buffer. Failed writes leave
+the byte sequence unchanged, even on timeout or from an ISR.
 
 Unlike `osal::queue<T,N>` (item-oriented, typed), a stream buffer treats the
 ring as a raw byte sequence — multiple bytes may be written or read per call,
@@ -702,12 +702,11 @@ blocking `receive()` unblocks.
 | `N` | Byte capacity (usable bytes) | N > 0 |
 | `TriggerLevel` | Minimum bytes before `receive()` unblocks | 1 ≤ TriggerLevel ≤ N |
 
-### Stream Buffer Native vs Emulated
+### Stream Buffer Implementation
 
-| Strategy | Backends | Implementation |
-| --- | --- | --- |
-| Native | FreeRTOS | `xStreamBufferCreate`, `xStreamBufferSendFromISR`, `xStreamBufferReceiveFromISR` |
-| Emulated | All other 16 backends | SPSC ring + binary semaphores (`emulated_stream_buffer.inl`) |
+All backends use `emulated_stream_buffer.inl`. Native FreeRTOS streams can
+commit a prefix or read below the configured threshold. The shared ring
+avoids those differences; it does not add a partial-write API.
 
 The emulated implementation uses two binary semaphores — `data_sem` (signalled
 when bytes become available) and `space_sem` (signalled when space is freed) —
@@ -717,11 +716,8 @@ after the complete write, preventing partial-frame visibility by the consumer.
 Compile-time detection:
 
 ```cpp
-if constexpr (osal::active_capabilities::has_native_stream_buffer) {
-    // native xStreamBuffer in use (FreeRTOS only)
-}
 if constexpr (osal::active_capabilities::has_isr_stream_buffer) {
-    sb.send_isr(data, len);  // genuinely ISR-safe
+    return sb.send_isr(data, len);
 }
 ```
 
@@ -797,7 +793,7 @@ FreeRTOS behaviour.
 Compile-time detection:
 
 ```cpp
-if constexpr (osal::active_capabilities::has_native_stream_buffer) {
+if constexpr (osal::active_capabilities::has_native_message_buffer) {
     // native xMessageBuffer in use (FreeRTOS only)
 }
 ```

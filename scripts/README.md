@@ -4,7 +4,11 @@ This directory contains tools for analyzing and reporting micrOSAL memory usage 
 
 ## Memory Footprint Calculator
 
-`memory_footprint.py` analyzes pool configurations and calculates RAM/FLASH usage per backend.
+`memory_footprint.py` estimates selected static RAM costs using assumed object
+sizes. It does not read the target ABI, diagnostics mode, SDK layout or linker
+map. For example, a Cortex-M4 GCC 13.2.1 build measured `sizeof(osal::queue<std::uint32_t, 32>)`
+at 140 bytes with diagnostics OFF and 176 bytes with AUTO. Verify `sizeof`
+and the linker map for your configuration before setting memory budgets.
 
 ### Usage
 
@@ -39,7 +43,7 @@ This directory contains tools for analyzing and reporting micrOSAL memory usage 
 
 ```
 ======================================================================
-FREERTOS Backend Memory Footprint
+FREERTOS Backend Memory Footprint (estimated, selected pools only)
 ======================================================================
 
 Pool Type                                Count Per Item      Total
@@ -52,13 +56,13 @@ MAX_STREAM_BUFFERS                           8        64B        512B
 MAX_MESSAGE_BUFFERS                          8        64B        512B
 MAX_THREADS                                  8        96B        768B
 ----------------------------------------------------------------------
-Backend Pools Total                                           6568B
+Backend Pools Total                                           5568B
 
 Per-Object Overhead (handle + valid)                            12B
 (paid per instantiated primitive)
 
-TOTAL RAM (static pools)                                      6568B
-                                                              6.41 KiB
+TOTAL RAM (static pools)                                      5568B
+                                                              5.44 KiB
 ```
 
 ### Configuration Override

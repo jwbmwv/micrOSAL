@@ -88,6 +88,15 @@
 
 static_assert(configMAX_PRIORITIES >= 2, "MicrOSAL FreeRTOS backend requires configMAX_PRIORITIES >= 2.");
 static_assert(configTICK_RATE_HZ > 0, "MicrOSAL FreeRTOS backend requires configTICK_RATE_HZ > 0.");
+#if defined(configTICK_TYPE_WIDTH_IN_BITS)
+static_assert(osal::EVENT_BITS_MAX == (configTICK_TYPE_WIDTH_IN_BITS == TICK_TYPE_WIDTH_16_BITS   ? 8U
+                                       : configTICK_TYPE_WIDTH_IN_BITS == TICK_TYPE_WIDTH_32_BITS ? 24U
+                                                                                                  : 32U),
+              "OSAL_CFG_NATIVE_TICK_BITS must match the FreeRTOS event group width.");
+#else
+static_assert(osal::EVENT_BITS_MAX == (configUSE_16_BIT_TICKS ? 8U : 24U),
+              "OSAL_CFG_NATIVE_TICK_BITS must match configUSE_16_BIT_TICKS.");
+#endif
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -186,9 +195,6 @@ void fr_timer_fence(SemaphoreHandle_t done) noexcept
 #ifndef OSAL_FREERTOS_MAX_EVENT_GROUPS
 #define OSAL_FREERTOS_MAX_EVENT_GROUPS 8
 #endif
-#ifndef OSAL_FREERTOS_MAX_STREAM_BUFFERS
-#define OSAL_FREERTOS_MAX_STREAM_BUFFERS 8
-#endif
 #ifndef OSAL_FREERTOS_MAX_MESSAGE_BUFFERS
 #define OSAL_FREERTOS_MAX_MESSAGE_BUFFERS 8
 #endif
@@ -201,7 +207,6 @@ static_assert(OSAL_FREERTOS_MAX_SEMAPHORES > 0, "OSAL_FREERTOS_MAX_SEMAPHORES mu
 static_assert(OSAL_FREERTOS_MAX_QUEUES > 0, "OSAL_FREERTOS_MAX_QUEUES must be > 0.");
 static_assert(OSAL_FREERTOS_MAX_TIMERS > 0, "OSAL_FREERTOS_MAX_TIMERS must be > 0.");
 static_assert(OSAL_FREERTOS_MAX_EVENT_GROUPS > 0, "OSAL_FREERTOS_MAX_EVENT_GROUPS must be > 0.");
-static_assert(OSAL_FREERTOS_MAX_STREAM_BUFFERS > 0, "OSAL_FREERTOS_MAX_STREAM_BUFFERS must be > 0.");
 static_assert(OSAL_FREERTOS_MAX_MESSAGE_BUFFERS > 0, "OSAL_FREERTOS_MAX_MESSAGE_BUFFERS must be > 0.");
 static_assert(OSAL_FREERTOS_MAX_THREADS > 0, "OSAL_FREERTOS_MAX_THREADS must be > 0.");
 
@@ -228,12 +233,7 @@ bool          fr_timer_used[OSAL_FREERTOS_MAX_TIMERS];
 StaticEventGroup_t fr_event_pool[OSAL_FREERTOS_MAX_EVENT_GROUPS];
 bool               fr_event_used[OSAL_FREERTOS_MAX_EVENT_GROUPS];
 
-StaticStreamBuffer_t fr_sbuf_pool[OSAL_FREERTOS_MAX_STREAM_BUFFERS];
-bool                 fr_sbuf_used[OSAL_FREERTOS_MAX_STREAM_BUFFERS];
-
-// Note: MessageBufferHandle_t == StreamBufferHandle_t in FreeRTOS; we use a
-// separate pool of StaticStreamBuffer_t for message buffers so the pool slots
-// remain disjoint (prevents accidental aliasing between the two object types).
+// FreeRTOS message buffers use StaticStreamBuffer_t for their control blocks.
 StaticStreamBuffer_t fr_mbuf_pool[OSAL_FREERTOS_MAX_MESSAGE_BUFFERS];
 bool                 fr_mbuf_used[OSAL_FREERTOS_MAX_MESSAGE_BUFFERS];
 
@@ -626,13 +626,19 @@ extern "C"
     osal::result osal_thread_set_priority(osal::active_traits::thread_handle_t* handle,
                                           osal::priority_t                      priority) noexcept
     {
-        const TaskHandle_t task = fr_task_from_handle(handle);
+#if defined(INCLUDE_vTaskPrioritySet) && (INCLUDE_vTaskPrioritySet == 1)
+        auto* const task = fr_task_from_handle(handle);
         if (task == nullptr)
         {
             return osal::error_code::not_initialized;
         }
         vTaskPrioritySet(task, osal_to_freertos_priority(priority));
         return osal::ok();
+#else
+        (void)handle;
+        (void)priority;
+        return osal::error_code::not_supported;
+#endif
     }
 
     // Note: Single-core FreeRTOS does not support affinity; always returns
@@ -1390,6 +1396,10 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
+        if ((bits & ~osal::EVENT_BITS_MASK) != 0U)
+        {
+            return osal::error_code::invalid_argument;
+        }
         xEventGroupSetBits(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(bits));
         return osal::ok();
     }
@@ -1400,6 +1410,10 @@ extern "C"
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
+        }
+        if ((bits & ~osal::EVENT_BITS_MASK) != 0U)
+        {
+            return osal::error_code::invalid_argument;
         }
         xEventGroupClearBits(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(bits));
         return osal::ok();
@@ -1414,46 +1428,58 @@ extern "C"
         return static_cast<osal::event_bits_t>(xEventGroupGetBits(static_cast<EventGroupHandle_t>(handle->native)));
     }
 
+}  // extern "C"
+
+namespace
+{
+osal::result fr_event_wait(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t wait_bits,
+                           osal::event_bits_t* actual_bits, bool clear_on_exit, osal::tick_t timeout_ticks,
+                           bool all) noexcept
+{
+    if (actual_bits != nullptr)
+    {
+        *actual_bits = 0U;
+    }
+    if (handle == nullptr || handle->native == nullptr)
+    {
+        return osal::error_code::not_initialized;
+    }
+    if (wait_bits == 0U || (wait_bits & ~osal::EVENT_BITS_MASK) != 0U)
+    {
+        return osal::error_code::invalid_argument;
+    }
+    const auto got =
+        xEventGroupWaitBits(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(wait_bits),
+                            clear_on_exit ? pdTRUE : pdFALSE, all ? pdTRUE : pdFALSE, to_freertos_ticks(timeout_ticks));
+
+    const auto matched = static_cast<osal::event_bits_t>(got) & wait_bits;
+    const bool ready   = all ? matched == wait_bits : matched != 0U;
+    if (!ready)
+    {
+        return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+    }
+    if (actual_bits != nullptr)
+    {
+        *actual_bits = matched;
+    }
+    return osal::ok();
+}
+}  // namespace
+
+extern "C"
+{
     osal::result osal_event_flags_wait_any(osal::active_traits::event_flags_handle_t* handle,
                                            osal::event_bits_t wait_bits, osal::event_bits_t* actual_bits,
                                            bool clear_on_exit, osal::tick_t timeout_ticks) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        const EventBits_t got =
-            xEventGroupWaitBits(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(wait_bits),
-                                clear_on_exit ? pdTRUE : pdFALSE,
-                                pdFALSE,  // wait for ANY
-                                to_freertos_ticks(timeout_ticks));
-        if (actual_bits != nullptr)
-        {
-            *actual_bits = static_cast<osal::event_bits_t>(got);
-        }
-        return ((got & static_cast<EventBits_t>(wait_bits)) != 0U) ? osal::ok() : osal::error_code::timeout;
+        return fr_event_wait(handle, wait_bits, actual_bits, clear_on_exit, timeout_ticks, false);
     }
 
     osal::result osal_event_flags_wait_all(osal::active_traits::event_flags_handle_t* handle,
                                            osal::event_bits_t wait_bits, osal::event_bits_t* actual_bits,
                                            bool clear_on_exit, osal::tick_t timeout_ticks) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        const EventBits_t got =
-            xEventGroupWaitBits(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(wait_bits),
-                                clear_on_exit ? pdTRUE : pdFALSE,
-                                pdTRUE,  // wait for ALL
-                                to_freertos_ticks(timeout_ticks));
-        if (actual_bits != nullptr)
-        {
-            *actual_bits = static_cast<osal::event_bits_t>(got);
-        }
-        return ((got & static_cast<EventBits_t>(wait_bits)) == static_cast<EventBits_t>(wait_bits))
-                   ? osal::ok()
-                   : osal::error_code::timeout;
+        return fr_event_wait(handle, wait_bits, actual_bits, clear_on_exit, timeout_ticks, true);
     }
 
     // Calls xEventGroupSetBitsFromISR and yields if a higher-priority task was unblocked.
@@ -1464,9 +1490,16 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
+        if ((bits & ~osal::EVENT_BITS_MASK) != 0U)
+        {
+            return osal::error_code::invalid_argument;
+        }
         BaseType_t higher_prio_woken = pdFALSE;
-        xEventGroupSetBitsFromISR(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(bits),
-                                  &higher_prio_woken);
+        if (xEventGroupSetBitsFromISR(static_cast<EventGroupHandle_t>(handle->native), static_cast<EventBits_t>(bits),
+                                      &higher_prio_woken) != pdPASS)
+        {
+            return osal::error_code::out_of_resources;
+        }
         portYIELD_FROM_ISR(higher_prio_woken);
         return osal::ok();
     }
@@ -1527,146 +1560,17 @@ extern "C"
 #include "../common/emulated_rwlock.inl"
 
     // ---------------------------------------------------------------------------
-    // Stream buffer (native — xStreamBuffer*)
+    // Native FreeRTOS streams can write a prefix on timeout and read below
+    // the trigger level. Use the shared SPSC ring to commit whole writes.
     // ---------------------------------------------------------------------------
 
-    // On the static-alloc path the buffer is used for ring-storage and a pool slot
-    // provides the StaticStreamBuffer_t control block.  On the dynamic path
-    // buffer is ignored.
-    osal::result osal_stream_buffer_create(osal::active_traits::stream_buffer_handle_t* handle, void* buffer,
-                                           std::size_t capacity, std::size_t trigger_level) noexcept
-    {
-        if (handle == nullptr || buffer == nullptr || capacity == 0U)
-        {
-            return osal::error_code::invalid_argument;
-        }
-        const std::size_t trig = (trigger_level == 0U) ? 1U : trigger_level;
-
-#if !defined(OSAL_FREERTOS_DYNAMIC_ALLOC)
-        StaticStreamBuffer_t* scb = fr_pool_acquire(fr_sbuf_pool, fr_sbuf_used);
-        if (scb == nullptr)
-        {
-            return osal::error_code::out_of_resources;
-        }
-        // The static FreeRTOS API expects its sentinel byte to be included in
-        // xBufferSizeBytes; stream_buffer<N> owns exactly N + 1 bytes.
-        StreamBufferHandle_t h =
-            xStreamBufferCreateStatic(capacity + 1U, trig, static_cast<std::uint8_t*>(buffer), scb);
-        if (h == nullptr)
-        {
-            fr_pool_release(fr_sbuf_pool, fr_sbuf_used, scb);
-            return osal::error_code::out_of_resources;
-        }
-#else
-        (void)buffer;
-        StreamBufferHandle_t h = xStreamBufferCreate(static_cast<std::size_t>(capacity), trig);
-        if (h == nullptr)
-        {
-            return osal::error_code::out_of_resources;
-        }
+#ifndef OSAL_FREERTOS_MAX_STREAM_BUFFERS
+#define OSAL_FREERTOS_MAX_STREAM_BUFFERS 8
 #endif
-        handle->native = h;
-        return osal::ok();
-    }
-
-    osal::result osal_stream_buffer_destroy(osal::active_traits::stream_buffer_handle_t* handle) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        auto* h = static_cast<StreamBufferHandle_t>(handle->native);
-        vStreamBufferDelete(h);
-#if !defined(OSAL_FREERTOS_DYNAMIC_ALLOC)
-        fr_pool_release(fr_sbuf_pool, fr_sbuf_used, reinterpret_cast<StaticStreamBuffer_t*>(handle->native));
+#if !defined(OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE)
+#define OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE OSAL_FREERTOS_MAX_STREAM_BUFFERS
 #endif
-        handle->native = nullptr;
-        return osal::ok();
-    }
-
-    osal::result osal_stream_buffer_send(osal::active_traits::stream_buffer_handle_t* handle, const void* data,
-                                         std::size_t len, osal::tick_t timeout_ticks) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr || data == nullptr || len == 0U)
-        {
-            return osal::error_code::invalid_argument;
-        }
-        auto*             h    = static_cast<StreamBufferHandle_t>(handle->native);
-        const std::size_t sent = xStreamBufferSend(
-            h, data, len, to_freertos_ticks(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        return (sent == len) ? osal::ok() : osal::error_code::timeout;
-    }
-
-    // Calls xStreamBufferSendFromISR and yields if a higher-priority task was unblocked.
-    osal::result osal_stream_buffer_send_isr(osal::active_traits::stream_buffer_handle_t* handle, const void* data,
-                                             std::size_t len) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr || data == nullptr || len == 0U)
-        {
-            return osal::error_code::invalid_argument;
-        }
-        BaseType_t        higher_prio_woken = pdFALSE;
-        const std::size_t sent =
-            xStreamBufferSendFromISR(static_cast<StreamBufferHandle_t>(handle->native), data, len, &higher_prio_woken);
-        portYIELD_FROM_ISR(higher_prio_woken);
-        return (sent == len) ? osal::ok() : osal::error_code::timeout;
-    }
-
-    std::size_t osal_stream_buffer_receive(osal::active_traits::stream_buffer_handle_t* handle, void* buf,
-                                           std::size_t max_len, osal::tick_t timeout_ticks) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr || buf == nullptr || max_len == 0U)
-        {
-            return 0U;
-        }
-        return xStreamBufferReceive(static_cast<StreamBufferHandle_t>(handle->native), buf, max_len,
-                                    to_freertos_ticks(timeout_ticks));
-    }
-
-    // Calls xStreamBufferReceiveFromISR and yields if a higher-priority task was unblocked.
-    std::size_t osal_stream_buffer_receive_isr(osal::active_traits::stream_buffer_handle_t* handle, void* buf,
-                                               std::size_t max_len) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr || buf == nullptr || max_len == 0U)
-        {
-            return 0U;
-        }
-        BaseType_t        higher_prio_woken = pdFALSE;
-        const std::size_t n = xStreamBufferReceiveFromISR(static_cast<StreamBufferHandle_t>(handle->native), buf,
-                                                          max_len, &higher_prio_woken);
-        portYIELD_FROM_ISR(higher_prio_woken);
-        return n;
-    }
-
-    std::size_t osal_stream_buffer_available(const osal::active_traits::stream_buffer_handle_t* handle) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return 0U;
-        }
-        return xStreamBufferBytesAvailable(static_cast<StreamBufferHandle_t>(handle->native));
-    }
-
-    std::size_t osal_stream_buffer_free_space(const osal::active_traits::stream_buffer_handle_t* handle) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return 0U;
-        }
-        return xStreamBufferSpacesAvailable(static_cast<StreamBufferHandle_t>(handle->native));
-    }
-
-    // Any data remaining in the buffer is discarded.  Should only be called when no
-    // tasks are blocked on the buffer.
-    osal::result osal_stream_buffer_reset(osal::active_traits::stream_buffer_handle_t* handle) noexcept
-    {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        xStreamBufferReset(static_cast<StreamBufferHandle_t>(handle->native));
-        return osal::ok();
-    }
+#include "../common/emulated_stream_buffer.inl"
 
     // ---------------------------------------------------------------------------
     // Message buffer (native — xMessageBuffer*)

@@ -70,7 +70,7 @@ success, timeout, invalid-argument and cancellation behavior verified.
 Static and dynamic allocations each passed 30 focused stress repetitions and
 10 full-suite repetitions with the hook enabled (57 cases / 1295 assertions per
 full suite); freshly configured default targets also passed 10 full suites each.
-With the seven portable-feature cases added, both allocation modes pass
+With the original seven portable-feature cases added, both allocation modes passed
 **64 cases / 1378 assertions** and another 10 full-suite repetitions each.
 This is repeatability evidence for the hosted simulator, not board/ISR timing
 sign-off. The case remains enabled. Other V11.1.0 POSIX integrations need the
@@ -101,13 +101,11 @@ initialization/close failures and ownership retention, mutex inheritance and
 robust recovery, and actual diagnostics. Lifecycle fault injection wraps
 creation/destruction rather than inferring error preservation from `valid()`.
 
-The refreshed Linux runs pass **42/42** CTest checks in C++20 with diagnostics
-enabled and disabled, and in C++23 AUTO mode, including ABI mismatch
-link checks. Previously recorded full runs
-passed POSIX **39/39** and Linux ASan/UBSan/alignment **40/40** before that script
-was registered; the current POSIX configuration adds the same version check.
-Hosted bare-metal, RTEMS, and INTEGRITY each pass **34/34** binaries. The
-current Zephyr suite contains **119** cases across 28 suites. Installed-package
+The 0.2.1 C++20 regression runs cover Linux and POSIX with diagnostics AUTO,
+FreeRTOS V11.1.0 in both allocation modes and both pinned Zephyr releases.
+All four run the same matched-event, poll, timeout, write-rejection, trigger
+and ring-wrap checks. See the backend table below for counts.
+Previously recorded bare-metal, RTEMS, and INTEGRITY runs each passed **34/34** hosted binaries. Installed-package
 validation requests version `0.2.0` and checks that the 0.2 ABI rejects a `0.0`
 request. These portable/hosted results do not certify unprovisioned native
 SDKs, real ISR notification, SMP reclamation, or hardware real-time behavior.
@@ -153,15 +151,15 @@ Eleven configurations are covered by automated builds or runtime suites:
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
-| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 42/42; C++20 diagnostics ON/OFF and feature-required C++23 |
-| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 39/39 last full run; version-check script subsequently added |
+| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 45/45; C++20 AUTO |
+| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43; C++20 AUTO |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | ✅ 34/34; production threads unsupported |
 | RTEMS | CMake / CTest (doctest) | Hosted POSIX profile; no RTEMS SDK | ✅ 34/34 hosted regressions only |
 | INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profile; no INTEGRITY SDK | ✅ 34/34 hosted regressions only |
-| FreeRTOS v11 | CMake / CTest (doctest) | POSIX sim port (no emulator) | ✅ static and dynamic allocation modes; 64 cases each |
+| FreeRTOS v11 | CMake / CTest (doctest) | POSIX sim port (no emulator) | ✅ 68/68 in each of static and dynamic allocation modes |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
-| Zephyr (`native_sim`) | west build / Twister (ztest) | Native Linux process | ✅ 119/119 locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ 120/120 locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | ⚠️ CI targets v3.7.0 LTS and v4.5.0; last published 79/79 Renode result predates current suite additions |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
@@ -414,13 +412,13 @@ Legend:
 | Thread task notification | `test_thread.cpp` | ⚠️ | Unsupported path verified on Linux; native `xTaskNotify` round-trip now covered in the FreeRTOS suite; embOS task-event coverage still needs a licensed SDK environment |
 | `osal::osal_bus` | `tests/bus/test_osal_signal_backends.cpp` | ✅ | Hosted generic, delegated, and Zephyr-tagged point-to-point channel behavior is covered; the Zephyr ztest suite now also covers the native `k_msgq` channel path |
 | `osal::osal_signal` | `tests/bus/test_osal_signal_lcd.cpp`, `tests/bus/test_osal_signal_backends.cpp` | ✅ | Subscribe/unsubscribe, fan-out, FIFO ordering, full-queue drop semantics, delegated backend compilation, and native Zephyr pub/sub publish/receive are covered |
-| `osal::osal_signal_premium` | `tests/bus/test_osal_signal_premium.cpp`, `tests/bus/test_osal_signal_backends.cpp` | ⚠️ | Mock-backend observers and copy-based `publish_zero_copy()` fallback are covered; the Zephyr suite now covers native observer registration/dispatch on the queue-backed Zephyr backend, but `route_to()` is still a stub and zero-copy publish is still copy-based |
+| `osal::osal_signal_premium` | `tests/bus/test_osal_signal_premium.cpp`, `tests/bus/test_osal_signal_backends.cpp`, `tests/bus/test_owned_pubsub.cpp` | ✅ | Mock/Zephyr observers, copying raw-pointer overload, typed registry routing and separate owned-loan transport |
 
 ---
 
 ## Zephyr test suite (`tests/zephyr/src/`)
 
-119 test cases across 28 ztest suites in `main.cpp` and `portable_features.cpp`.
+120 test cases across 28 ztest suites in `main.cpp` and `portable_features.cpp`.
 The current suite includes mailbox,
 notification, delayable-work, object-wait-set, native Zephyr spinlocks,
 shared-emulated barriers, expanded C API coverage, thread
@@ -430,14 +428,12 @@ high-resolution clock coverage, and native Zephyr bus-layer coverage.
 
 - **`native_sim`** (Zephyr **v3.7.0 LTS**) and **`native_sim/native`**
   (Zephyr **v4.5.0**) — isolated checkouts of both release tags, built with
-  the host GCC 13.3 toolchain, C++20, and
-  `-Werror=deprecated-declarations`, each passed **119/119** cases across
+  the host GCC 13.3 toolchain and C++20, each passed **120/120** cases across
   **28** suites. The adapter uses the public
   `k_work_queue_thread_get()` accessor to avoid v4.5 deprecated-member warnings.
   CI targets v3.7.0 LTS and v4.5.0; these configured lanes are not a claim that
   CI was dispatched or that the SDK 1.0.1/ARM configurations passed locally.
-  The selected `microsal.ztest.native_sim` Twister configuration also passed
-  119/119 on each release, verifying the list-form tags against both parsers.
+  The earlier 119-case suite also passed under Twister on each release.
 - **`nrf52840dk/nrf52840`** (**Renode**) — CI targets v3.7.0 LTS and v4.5.0;
   the last published local Renode run remains 79/79 on the older v4.3.0 suite.
 
@@ -476,11 +472,10 @@ the original build database and production compiler flags were not altered.
 | `osal_wait_set` | 3 | Valid in emulated mode, `add` → `not_supported`, `wait` → `not_supported` |
 | `osal_irq_mask_guard` | 2 | Construction and nested interrupt-mask scopes |
 | `osal_pools` | 1 | Concurrent construction reserves distinct pool slots |
-| `osal_portable_features` | 7 | Owned loans, topic routing, checked cancellation lifecycle, event-driven readiness/cancellation, mutex policy/diagnostics, and multi-object waiting |
+| `osal_portable_features` | 8 | Event and stream contracts, owned loans, topic routing, checked cancellation lifecycle, event-driven readiness/cancellation, mutex policy/diagnostics, and multi-object waiting |
 
 **Not covered** by the Zephyr suite: `result`/`error_code` smoke test,
-timed-lock timeout paths for mutex and queue, ISR variants (FreeRTOS-specific
-`_isr` APIs are now tested in the FreeRTOS doctest suite instead).
+timed-lock timeout paths for mutex and queue, and physical interrupt execution.
 
 ---
 
@@ -489,7 +484,7 @@ timed-lock timeout paths for mutex and queue, ISR variants (FreeRTOS-specific
 Built with CMake + FreeRTOS-Kernel v11 (GCC/POSIX simulation port).
 Runs as a standard Linux process via CTest — no emulator required.
 FreeRTOS-Kernel and doctest are fetched automatically by FetchContent. The
-combined current suite registers 64 doctest cases across `main.cpp` and
+combined current suite registers 68 doctest cases across `main.cpp` and
 `portable_features.cpp`; both static and dynamic allocation modes pass.
 
 | Primitive | Cases | What is covered |
@@ -499,8 +494,8 @@ combined current suite registers 64 doctest cases across `main.cpp` and
 | `osal::queue` | 3 | send/receive, FIFO order, full detection |
 | `osal::mailbox` | 4 | construction, single-slot send/receive, alias/full detection, cross-thread handoff |
 | `osal::timer` | 2 | one-shot fires once, periodic fires ≥4× |
-| `osal::event_flags` | 3 | set+get, wait_any immediate, cross-thread set |
-| `osal::stream_buffer` | 4 | construction, send/receive round-trip, full rejection, reset, `send_isr`/`receive_isr` |
+| `osal::event_flags` | 5 | set+get, reserved masks, timer queue saturation/recovery, wait_any immediate, cross-thread set |
+| `osal::stream_buffer` | 5 | construction and round-trip, pool exhaustion/recovery, full rejection, reset, `send_isr`/`receive_isr` |
 | `osal::message_buffer` | 2 | send/receive, FIFO order |
 | `osal::ring_buffer` | 1 | push/pop FIFO (header-only, backend-independent) |
 | `osal::thread` | 5 | create+join, sleep_for elapsed, native task-notification round-trip, current/target stack-watermark queries, identity/priority introspection |
@@ -512,9 +507,9 @@ combined current suite registers 64 doctest cases across `main.cpp` and
 | `osal::memory_pool` | 2 | alloc/free, exhaustion → nullptr |
 | `result`/`error_code` | 1 | ok vs error, code() accessor |
 
-**Notable gaps:** ISR variants exercised only lightly (FreeRTOS POSIX sim uses
-the task-context fallback for `send_isr`/`receive_isr`); no `set_isr` for
-event_flags (FreeRTOS ISR APIs require a real ISR context).
+**Notable gaps:** the POSIX simulator invokes ISR entry points from task context.
+The event test suspends scheduling and fills the timer command queue to check
+submission failure and recovery; this does not test physical interrupts.
 
 **Backend fixes uncovered by this suite:**
 

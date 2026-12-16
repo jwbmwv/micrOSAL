@@ -685,6 +685,8 @@ ZTEST(osal_timer, test_construction)
 {
     osal::timer t{timer_callback_ztest, nullptr, osal::milliseconds{100}};
     zassert_true(t.valid(), "timer construction should succeed");
+    zassert_true(t.close().ok(), "a never-started timer must be reclaimable from a thread");
+    zassert_false(t.valid(), "close must release the handle");
 }
 
 ZTEST(osal_timer, test_one_shot_fires)

@@ -21,9 +21,15 @@
 /// @ingroup osal_core
 #pragma once
 
+#include "detail/atomic_compat.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+
+#if defined(OSAL_BACKEND_FREERTOS) && __has_include(<FreeRTOSConfig.h>)
+// Read the application settings without requiring kernel headers in SDK-free probes.
+#include <FreeRTOSConfig.h>
+#endif
 
 namespace osal
 {
@@ -650,9 +656,13 @@ struct capabilities<backend_freertos> : detail::capability_extensions<backend_fr
 #else
     static constexpr bool has_thread_suspend_resume = false;
 #endif
-    static constexpr bool has_thread_local_data       = true;
-    static constexpr bool has_dynamic_thread_priority = true;  // vTaskPrioritySet
-    static constexpr bool has_task_notification       = true;  // xTaskNotify / xTaskNotifyFromISR
+    static constexpr bool has_thread_local_data = true;
+#if defined(INCLUDE_vTaskPrioritySet) && (INCLUDE_vTaskPrioritySet == 1)
+    static constexpr bool has_dynamic_thread_priority = true;
+#else
+    static constexpr bool has_dynamic_thread_priority = false;
+#endif
+    static constexpr bool has_task_notification = true;  // xTaskNotify / xTaskNotifyFromISR
 #if defined(configCHECK_FOR_STACK_OVERFLOW) && (configCHECK_FOR_STACK_OVERFLOW > 0)
     static constexpr bool has_stack_overflow_detection = true;
 #else
@@ -676,8 +686,8 @@ struct capabilities<backend_freertos> : detail::capability_extensions<backend_fr
     static constexpr bool has_native_work_queue          = false;
     static constexpr bool has_isr_work_queue_submit      = false;
     static constexpr bool has_native_memory_pool         = false;
-    static constexpr bool has_native_stream_buffer       = true;
-    static constexpr bool has_isr_stream_buffer          = true;
+    static constexpr bool has_native_stream_buffer       = false;
+    static constexpr bool has_isr_stream_buffer          = std::atomic<std::size_t>::is_always_lock_free;
     static constexpr bool has_native_message_buffer      = true;  // xMessageBufferCreate
     static constexpr bool has_isr_message_buffer         = true;  // xMessageBufferSendFromISR
     static constexpr bool has_native_rwlock              = false;
@@ -702,13 +712,21 @@ struct capabilities<backend_zephyr> : detail::capability_extensions<backend_zeph
 #else
     static constexpr bool has_thread_affinity = false;
 #endif
-    static constexpr bool has_timed_join                 = true;
-    static constexpr bool has_thread_suspend_resume      = true;
-    static constexpr bool has_thread_local_data          = true;
-    static constexpr bool has_dynamic_thread_priority    = true;  // k_thread_priority_set
-    static constexpr bool has_task_notification          = false;
-    static constexpr bool has_stack_overflow_detection   = true;  // CONFIG_THREAD_STACK_INFO canary
-    static constexpr bool has_cpu_load_stats             = true;  // CONFIG_THREAD_RUNTIME_STATS
+    static constexpr bool has_timed_join              = true;
+    static constexpr bool has_thread_suspend_resume   = true;
+    static constexpr bool has_thread_local_data       = true;
+    static constexpr bool has_dynamic_thread_priority = true;  // k_thread_priority_set
+    static constexpr bool has_task_notification       = false;
+#if defined(CONFIG_STACK_SENTINEL) || defined(CONFIG_HW_STACK_PROTECTION) || defined(CONFIG_STACK_CANARIES)
+    static constexpr bool has_stack_overflow_detection = true;
+#else
+    static constexpr bool has_stack_overflow_detection = false;
+#endif
+#if defined(CONFIG_THREAD_RUNTIME_STATS) && CONFIG_THREAD_RUNTIME_STATS
+    static constexpr bool has_cpu_load_stats = true;
+#else
+    static constexpr bool has_cpu_load_stats = false;
+#endif
     static constexpr bool has_isr_queue                  = true;
     static constexpr bool has_timed_queue                = true;
     static constexpr bool has_timer                      = true;
@@ -723,7 +741,7 @@ struct capabilities<backend_zephyr> : detail::capability_extensions<backend_zeph
     static constexpr bool has_isr_work_queue_submit      = true;
     static constexpr bool has_native_memory_pool         = false;  // emulated via bitmap + sync primitives
     static constexpr bool has_native_stream_buffer       = false;
-    static constexpr bool has_isr_stream_buffer          = false;
+    static constexpr bool has_isr_stream_buffer          = std::atomic<std::size_t>::is_always_lock_free;
     static constexpr bool has_native_message_buffer      = false;
     static constexpr bool has_isr_message_buffer         = false;
     static constexpr bool has_native_rwlock              = false;
@@ -731,7 +749,11 @@ struct capabilities<backend_zephyr> : detail::capability_extensions<backend_zeph
     static constexpr bool has_barrier                    = true;  // shared emulated barrier
     static constexpr bool has_monotonic_clock            = true;
     static constexpr bool has_system_clock               = false;  // system query falls back to uptime
-    static constexpr bool has_high_resolution            = true;
+#if defined(CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER) && CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER
+    static constexpr bool has_high_resolution = true;
+#else
+    static constexpr bool has_high_resolution = false;
+#endif
 };
 
 /// @brief ThreadX / Azure RTOS capability flags.

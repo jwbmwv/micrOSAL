@@ -2,12 +2,12 @@
 /// @file queue.hpp
 /// @brief OSAL static-storage message queue
 /// @details Provides osal::queue<T, N> — a fixed-capacity, type-safe message queue
-///          with static backing storage.  No dynamic allocation is ever performed.
+///          with inline payload storage. Backend allocations depend on configuration.
 ///
 ///          Storage model:
 ///          - Each queue<T,N> contains an aligned_storage buffer of exactly
 ///            N * sizeof(T) bytes — no heap involvement.
-///          - The backend uses that buffer directly (FreeRTOS static queue,
+///          - Static backends use that buffer directly (FreeRTOS static queue,
 ///            Zephyr k_msgq with static buffer, etc.).
 ///
 ///          ISR safety:

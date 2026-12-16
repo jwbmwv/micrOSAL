@@ -11,7 +11,8 @@ Implemented today:
 - `osal::osal_signal<T, MaxSubscribers, PerSubCapacity, BackendTag>`
 - `osal::osal_signal_premium<T, ...>` with backend-owned observers on mock and
    Zephyr, portable observer storage elsewhere, copy-based
-   `publish_zero_copy()`, and a stub `route_to()`
+   `publish_zero_copy(T*)`, and typed registry routing via `route_to()`
+- `osal::zero_copy_signal` for owned producer and subscriber loans
 - delegated `bus_backend_*` tags for all non-Zephyr, non-mock OSAL backends
 - `bus_backend_mock` for hosted premium tests
 - `bus_backend_zephyr` with a dedicated Zephyr `k_msgq` pub/sub runtime on
@@ -21,13 +22,9 @@ Implemented today:
 Not implemented yet:
 
 - native Zephyr routing or zero-copy premium paths
-- native zero-copy publish behavior
-- topic registry / cross-topic routing
 - dedicated optimized runtimes for the currently delegated non-Zephyr backends
 
-## Implementation Complete
-
-The bus/signal layer is **fully implemented and functional**:
+## Design
 
 - ✅ C++20 template-based design
 - ✅ Bounded memory and bounded latency
@@ -55,7 +52,8 @@ implemented backends it behaves as follows:
 - mock and Zephyr expose backend-owned observer registration and dispatch
 - `publish()` first fans out to queue subscribers, then invokes registered observers
 - `publish_zero_copy()` currently falls back to `publish(*ptr)`
-- `route_to()` currently returns `false`
+- `route_to(registry, dest, msg)` returns the registry dispatch status;
+  `route_to(dest, msg)` requires a bound registry and returns whether the destination accepted the message
 
 `bus_backend_mock` advertises all premium capability flags so those code paths
 are exercised in hosted tests.
@@ -77,7 +75,4 @@ Potential areas for future enhancement (not required for current functionality):
    runtime, without weakening current FIFO snapshot semantics
 2. Additional `native_*` traits exposure when corresponding Zephyr behavior
    meets the supported contract
-3. Native routing support if a topic registry or RTOS-native mechanism is added
-
-All core functionality is complete and tested. Focus remains on clarity,
-determinism, and minimal runtime overhead.
+3. RTOS-native routing as an alternative to portable typed registry dispatch

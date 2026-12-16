@@ -78,7 +78,7 @@ endif()
 # Standalone cmake project
 # ---------------------------------------------------------------------------
 project(microsal
-    VERSION 0.2.0
+    VERSION 0.2.1
     LANGUAGES C CXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_version.cmake)
@@ -342,7 +342,12 @@ if(_OSAL_BACKEND_UPPER MATCHES "FREERTOS|THREADX|PX5|VXWORKS|MICRIUM|CHIBIOS|EMB
         "Path(s) to RTOS SDK headers (FreeRTOS, ThreadX, PX5, VxWorks, Micrium, ChibiOS, embOS). Semicolon-separated.")
 
     if(OSAL_RTOS_INCLUDE_DIR)
-        target_include_directories(microsal PRIVATE ${OSAL_RTOS_INCLUDE_DIR})
+        if(_OSAL_BACKEND_UPPER STREQUAL "FREERTOS")
+            # Consumers evaluate the same FreeRTOSConfig.h traits as the library.
+            target_include_directories(microsal PUBLIC "$<BUILD_INTERFACE:${OSAL_RTOS_INCLUDE_DIR}>")
+        else()
+            target_include_directories(microsal PRIVATE ${OSAL_RTOS_INCLUDE_DIR})
+        endif()
         message(STATUS "OSAL RTOS include: ${OSAL_RTOS_INCLUDE_DIR}")
     else()
         message(WARNING

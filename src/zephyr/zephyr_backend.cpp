@@ -28,6 +28,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/kernel_structs.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/version.h>
 #include <cassert>
 #include <cstring>
 #include <cerrno>
@@ -901,6 +902,9 @@ extern "C"
         void*                 arg;
         osal::tick_t          period_ticks;
         bool                  auto_reload;
+#if defined(CONFIG_SMP)
+        std::atomic_bool ever_started;
+#endif
     };
     namespace
     {
@@ -927,6 +931,9 @@ extern "C"
         ctx->arg              = arg;
         ctx->period_ticks     = period_ticks;
         ctx->auto_reload      = auto_reload;
+#if defined(CONFIG_SMP)
+        ctx->ever_started = false;
+#endif
 
         auto expiry = [](struct k_timer* tmr) noexcept
         {
@@ -953,26 +960,25 @@ extern "C"
         {
             return osal::ok();
         }
-#if defined(CONFIG_SMP)
-        // k_timer_stop does not fence an expiry already dispatched on another CPU.
-        return osal::error_code::not_supported;
-#else
         if (k_is_in_isr())
         {
             return osal::error_code::not_supported;
         }
+        auto* ctx = static_cast<zephyr_timer_ctx*>(k_timer_user_data_get(ZK_TIMER(handle)));
+#if defined(CONFIG_SMP)
+        // Only a never-armed timer is guaranteed not to have a remote expiry in flight.
+        if (ctx->ever_started)
+        {
+            return osal::error_code::not_supported;
+        }
+#endif
         const unsigned int key = irq_lock();
         k_timer_stop(ZK_TIMER(handle));
-        auto* ctx = static_cast<zephyr_timer_ctx*>(k_timer_user_data_get(ZK_TIMER(handle)));
-        if (ctx != nullptr)
-        {
-            ctx->fn = nullptr;
-        }
+        ctx->fn = nullptr;
         release_to_pool(zephyr_timers, zephyr_timer_used, ZK_TIMER(handle));
         handle->native = nullptr;
         irq_unlock(key);
         return osal::ok();
-#endif
     }
 
     // Reads the period and auto-reload flag from the stored zephyr_timer_ctx and
@@ -986,6 +992,9 @@ extern "C"
         auto*             ctx      = static_cast<zephyr_timer_ctx*>(k_timer_user_data_get(ZK_TIMER(handle)));
         const k_timeout_t duration = to_zephyr_timeout(ctx->period_ticks);
         const k_timeout_t period   = ctx->auto_reload ? duration : K_NO_WAIT;
+#if defined(CONFIG_SMP)
+        ctx->ever_started = true;
+#endif
         k_timer_start(ZK_TIMER(handle), duration, period);
         return osal::ok();
     }
@@ -1102,81 +1111,82 @@ extern "C"
         return osal::ok();
     }
 
-    // Reads the .events field of the underlying k_event atomically.
+    // A nonblocking wait samples the flags under the kernel's event lock.
     osal::event_bits_t osal_event_flags_get(const osal::active_traits::event_flags_handle_t* handle) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return 0U;
         }
-        // k_event stores events in the .events field — read atomically.
-        return static_cast<osal::event_bits_t>(static_cast<const struct k_event*>(handle->native)->events);
+        return k_event_wait(static_cast<struct k_event*>(handle->native), UINT32_MAX, false, K_NO_WAIT);
     }
 
-    // Calls k_event_wait() with reset=false.  When clear_on_exit is true
-    // the matched bits are cleared manually via k_event_clear() after the wait succeeds.
-    // Returns error_code::would_block when called with NO_WAIT and no bits match.
+}  // extern "C"
+
+namespace
+{
+osal::result zephyr_event_wait(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t wait_bits,
+                               osal::event_bits_t* actual, bool clear_on_exit, osal::tick_t timeout, bool all) noexcept
+{
+    if (actual != nullptr)
+    {
+        *actual = 0U;
+    }
+    if (handle == nullptr || handle->native == nullptr)
+    {
+        return osal::error_code::not_initialized;
+    }
+    if (wait_bits == 0U)
+    {
+        return osal::error_code::invalid_argument;
+    }
+    auto*      ev       = static_cast<struct k_event*>(handle->native);
+    const auto duration = to_zephyr_timeout(timeout);
+    // Zephyr's reset flag clears the entire group BEFORE waiting.
+    uint32_t matched{};
+#if ZEPHYR_VERSION_CODE >= ZEPHYR_VERSION(4, 3, 0)
+    if (clear_on_exit)
+    {
+        matched = all ? k_event_wait_all_safe(ev, wait_bits, false, duration)
+                      : k_event_wait_safe(ev, wait_bits, false, duration);
+    }
+    else
+#endif
+    {
+        matched = all ? k_event_wait_all(ev, wait_bits, false, duration) : k_event_wait(ev, wait_bits, false, duration);
+#if ZEPHYR_VERSION_CODE < ZEPHYR_VERSION(4, 3, 0)
+        if (clear_on_exit && matched != 0U)
+        {
+            k_event_clear(ev, matched);
+        }
+#endif
+    }
+    if (matched == 0U)
+    {
+        return (timeout == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+    }
+    if (actual != nullptr)
+    {
+        *actual = static_cast<osal::event_bits_t>(matched);
+    }
+    return osal::ok();
+}
+}  // namespace
+
+extern "C"
+{
     osal::result osal_event_flags_wait_any(osal::active_traits::event_flags_handle_t* handle,
                                            osal::event_bits_t wait_bits, osal::event_bits_t* actual, bool clear_on_exit,
                                            osal::tick_t timeout) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        auto* ev = static_cast<struct k_event*>(handle->native);
-
-        // k_event_wait: returns the matched event bits; 0 on timeout.
-        // NOTE: Zephyr's 'reset' param clears ALL events BEFORE waiting,
-        //       which is NOT the OSAL clear_on_exit semantics. We always
-        //       pass reset=false and manually clear matched bits on success.
-        const uint32_t matched = k_event_wait(ev, static_cast<uint32_t>(wait_bits), false,
-                                              to_zephyr_timeout(timeout));  // NOLINT(cppcoreguidelines-init-variables)
-        if (actual != nullptr)
-        {
-            *actual = static_cast<osal::event_bits_t>(matched);
-        }
-        if (matched == 0U)
-        {
-            return (timeout == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
-        }
-        if (clear_on_exit)
-        {
-            k_event_clear(ev, matched);
-        }
-        return osal::ok();
+        return zephyr_event_wait(handle, wait_bits, actual, clear_on_exit, timeout, false);
     }
 
-    // Calls k_event_wait_all() with reset=false.  When clear_on_exit is true
-    // the matched bits are cleared manually via k_event_clear() after the wait succeeds.
-    // Returns error_code::would_block when called with NO_WAIT and not all bits match.
     osal::result osal_event_flags_wait_all(osal::active_traits::event_flags_handle_t* handle,
                                            osal::event_bits_t wait_bits, osal::event_bits_t* actual, bool clear_on_exit,
                                            osal::tick_t timeout) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        auto* ev = static_cast<struct k_event*>(handle->native);
-
-        // k_event_wait_all: waits until ALL bits in wait_bits are set.
-        // Same reset caveat as wait_any — always false, clear manually.
-        const uint32_t matched =  // NOLINT(cppcoreguidelines-init-variables)
-            k_event_wait_all(ev, static_cast<uint32_t>(wait_bits), false, to_zephyr_timeout(timeout));
-        if (actual != nullptr)
-        {
-            *actual = static_cast<osal::event_bits_t>(matched);
-        }
-        if (matched == 0U)
-        {
-            return (timeout == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
-        }
-        if (clear_on_exit)
-        {
-            k_event_clear(ev, matched);
-        }
-        return osal::ok();
+        return zephyr_event_wait(handle, wait_bits, actual, clear_on_exit, timeout, true);
     }
 
     // Calls k_event_post(), which is ISR-safe on Zephyr.

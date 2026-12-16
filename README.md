@@ -1,6 +1,6 @@
 # MicrOSAL
 
-**Micro Operating System Abstraction Layer** — a thin, zero-overhead C++20
+**Micro Operating System Abstraction Layer** — a lightweight C++20
 interface to common RTOS primitives, portable across seventeen embedded and
 hosted operating systems.
 
@@ -14,8 +14,9 @@ hosted operating systems.
 - `noexcept` everywhere — errors returned via `osal::result`, never thrown.
 - Single backend selected at compile time; zero dead code for the others.
 
-Backend-by-backend storage and allocation profiles are summarized in
-[`docs/threading_model.md`](docs/threading_model.md).
+Compile-time selection eliminates virtual dispatch, not the cost of validation,
+backend calls, synchronization or diagnostics. See the [storage profiles](docs/threading_model.md)
+and [0.2.1 migration notes](docs/RELEASE_CONTRACT.md#upgrading-to-021).
 
 The `osal.hpp` umbrella intentionally omits the optional IRQ-mask guard.
 Include `<osal/irq_mask_guard.hpp>` explicitly when using it; its default
@@ -95,13 +96,13 @@ must supply the stack storage and supported lifecycle required by their backend.
 | `timer.hpp` | `osal::timer` | One-shot or periodic software timer |
 | `thread.hpp` | `osal::thread` | RTOS task/thread with priority, affinity, stack config |
 | `condvar.hpp` | `osal::condvar` | Condition variable (native or emulated) |
-| `event_flags.hpp` | `osal::event_flags` | 32-bit event flag group (native or emulated) |
+| `event_flags.hpp` | `osal::event_flags` | Matched-bit waits; use `osal::EVENT_BITS_MASK` for usable bits |
 | `rwlock.hpp` | `osal::rwlock` | Reader/writer lock with RAII guards |
 | `spinlock.hpp` | `osal::spinlock` | Native low-latency spinlock with compile-time support helpers |
 | `irq_mask_guard.hpp` | `osal::irq_mask_guard` | Short local interrupt-masked critical section; explicit include |
 | `barrier.hpp` | `osal::barrier` | Rendezvous barrier; native on pthread-family backends, shared emulation elsewhere |
-| `stream_buffer.hpp` | `osal::stream_buffer` | Byte-stream ring buffer; ISR-safe on FreeRTOS/Zephyr |
-| `message_buffer.hpp` | `osal::message_buffer` | Framed message buffer built on stream_buffer |
+| `stream_buffer.hpp` | `osal::stream_buffer` | SPSC byte ring; all-or-nothing writes and thresholded reads |
+| `message_buffer.hpp` | `osal::message_buffer` | Framed messages; native on FreeRTOS |
 | `memory_pool.hpp` | `osal::memory_pool` | Fixed-block memory pool (native or emulated) |
 | `ring_buffer.hpp` | `osal::ring_buffer<T, N>` | Header-only SPSC ring buffer with bulk `try_push_n`/`try_pop_n`, backend-independent |
 | `work_queue.hpp` | `osal::work_queue` | Task-context deferred work queue |
@@ -200,9 +201,14 @@ For RTOS backends that require external headers:
 ```bash
 cmake -B build \
       -DOSAL_BACKEND=FREERTOS \
-      -DOSAL_RTOS_INCLUDE_DIR=/path/to/FreeRTOS-Kernel/include
+      -DOSAL_FREERTOS_TICK_BITS=32 \
+      -DOSAL_RTOS_INCLUDE_DIR="/path/to/config;/path/to/FreeRTOS-Kernel/include;/path/to/FreeRTOS-Kernel/portable/GCC/ARM_CM4F"
 cmake --build build -j$(nproc)
 ```
+
+Choose the port and tick width for your target. All FreeRTOS translation units,
+including installed-package consumers, need the same `FreeRTOSConfig.h` on
+their include path. SDK paths are not embedded in the installed package.
 
 After installation, use `find_package(microsal CONFIG REQUIRED)` and link
 `MicrOSAL::OSAL`, the same target name used by `add_subdirectory()`.
@@ -335,15 +341,15 @@ toolchain and core support them.
 
 | Backend | Test suite | Runner | Status |
 | --- | --- | --- | --- |
-| Linux | CTest / doctest + scripts | Native process | ✅ 42/42 checks, including ABI guards, version consistency, conformance, fault injection, and package tests |
-| POSIX | CTest / doctest + scripts | Native process | ✅ 39/39 last full run; version-check script subsequently added |
+| Linux | CTest / doctest + scripts | Native process | ABI guards, version consistency, conformance, fault injection, and package tests |
+| POSIX | CTest / doctest + scripts | Native process | Portable hosted regression and package tests |
 | Bare-metal | CTest / doctest | Native process with hosted self-tick/context helper | ✅ 34/34 hosted regression binaries; production threads unsupported |
 | RTEMS | CTest / doctest | Hosted POSIX profile, not the RTEMS SDK | ✅ 34/34 hosted binaries |
 | INTEGRITY | CTest / doctest | Hosted POSIX profile, not the INTEGRITY SDK | ✅ 34/34 hosted binaries |
-| FreeRTOS v11 | CTest / doctest | POSIX sim | ✅ static and dynamic allocation modes; 64 cases each |
+| FreeRTOS v11 | CTest / doctest | POSIX sim | Static and dynamic allocation modes, including timer queue saturation |
 | ThreadX v6.4.2 | CTest / doctest | Real SDK Linux/GNU simulation port | ✅ 9 focused cases locally; pinned SDK CI job configured |
 | NuttX (`sim/nsh`) | printf framework | NuttX sim on x86-64 Linux | ✅ 30/30 last recorded rerun |
-| Zephyr (`native_sim`) | west build / Twister / ztest | Native process | ✅ 119/119 cases locally on both v3.7.0 LTS and v4.5.0; CI targets both releases |
+| Zephyr (`native_sim`) | west build / Twister / ztest | Native process | v3.7.0 LTS and v4.5.0; CI targets both releases |
 | Zephyr (`nrf52840dk`) | west build / Twister / ztest | Renode | ⚠️ CI targets v3.7.0 LTS and v4.5.0; the latest published Renode pass predates current suite additions |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only; no board or simulator run | CI checks that the backend and a minimal app build for ARMv6-M |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or non-hosted integration | External SDK, BSP, simulator, or non-Ubuntu toolchain/environment required | Documented, not GitHub-hosted CI-built |

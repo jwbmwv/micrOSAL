@@ -2,17 +2,15 @@
 /// @file event_flags.hpp
 /// @brief OSAL event flags group — native or emulated
 /// @details Provides osal::event_flags for inter-task synchronisation using a
-///          32-bit bitmask.  Each bit represents one independent event.
+///          32-bit storage word. Only bits in EVENT_BITS_MASK are usable.
 ///
 ///          Native mode (FreeRTOS, Zephyr, ThreadX, PX5, Micrium, ChibiOS,
 ///          embOS, CMSIS-RTOS2 — has_native_event_flags == true):
 ///          - Uses the RTOS event group / event flags API directly.
 ///
 ///          Emulated mode (all other backends):
-///          - Implemented with a mutex + condition variable (or spin-based on
-///            bare-metal), providing identical semantics at higher cost.
+///          - Uses shared synchronization primitives and waiter storage.
 ///
-///          All operations are O(1) and noexcept.
 ///          Bits are numbered 0 (LSB) to EVENT_BITS_MAX-1.
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
@@ -94,12 +92,35 @@ OSAL_DETAIL_C_LINKAGE_WARNING_RESTORE
 namespace osal
 {
 
+namespace detail
+{
+// Some native waits report the entire group or return timeout for a poll.
+// Keep the same observable result in the C++ API and the C bridge.
+inline result wait_event_flags(active_traits::event_flags_handle_t* handle, event_bits_t bits, event_bits_t* actual,
+                               bool clear_on_exit, tick_t timeout, bool all) noexcept
+{
+    event_bits_t observed{};
+    result       status = error_code::invalid_argument;
+    if (bits != 0U && (bits & ~EVENT_BITS_MASK) == 0U)
+    {
+        status = all ? osal_event_flags_wait_all(handle, bits, &observed, clear_on_exit, timeout)
+                     : osal_event_flags_wait_any(handle, bits, &observed, clear_on_exit, timeout);
+    }
+    if (actual != nullptr)
+    {
+        *actual = status.ok() ? (observed & bits) : 0U;
+    }
+    return timeout == NO_WAIT && status == error_code::timeout ? result{error_code::would_block} : status;
+}
+}  // namespace detail
+
 /// @defgroup osal_event_flags OSAL Event Flags
 /// @brief 32-bit event flag group for inter-task signalling.
 /// @{
 
 /// @brief OSAL event flag group.
-/// @details Stores 32 independently settable/clearable bits.
+/// @details Use EVENT_BITS_MASK for the usable bits. FreeRTOS rejects masks
+///          containing reserved bits with error_code::invalid_argument.
 ///          Uses native RTOS event group where available; emulates otherwise.
 ///          Blocking waits are thread-context operations. Use set_isr() only
 ///          when the active backend advertises ISR event-flag support.
@@ -145,8 +166,10 @@ public:
 
     /// @brief Sets bits from ISR context.
     /// @param[in] bits Bitmask to set.
-    /// @retval osal::ok()                Bits were set successfully.
-    /// @retval error_code::not_supported The active backend lacks ISR-safe event-flag support.
+    /// @retval osal::ok()                     Accepted; FreeRTOS defers delivery to its timer task.
+    /// @retval error_code::out_of_resources   FreeRTOS could not enqueue the update.
+    /// @retval error_code::not_supported      The active backend lacks ISR-safe event-flag support.
+    /// @pre Keep the group alive until all deferred updates have completed.
     /// @warning Only call from an ISR when capabilities<active_backend>::has_isr_event_flags.
     /// @par Other errors
     /// Backend errors are returned unchanged.
@@ -167,44 +190,42 @@ public:
 
     /// @brief Waits until ANY of the specified bits are set.
     /// @param[in]  bits          Bits to wait for; at least one must be set.
-    /// @param[out] actual_bits   Optional output for the group value when unblocked.
+    /// @param[out] actual_bits   Matched bits before clearing, or zero on failure. May be null.
     /// @param[in]  clear_on_exit Whether matched bits are cleared before return.
     /// @param[in]  timeout       Maximum wait; a negative duration waits indefinitely.
-    /// @retval osal::ok()          At least one requested bit was set.
-    /// @retval error_code::timeout The wait expired.
+    /// @retval osal::ok()                     At least one requested bit was set.
+    /// @retval error_code::invalid_argument   The mask is zero or contains reserved bits.
+    /// @retval error_code::would_block        A zero-duration poll found no match.
+    /// @retval error_code::timeout            The timed wait expired.
     /// @par Other errors
     /// Backend errors are returned unchanged.
-    /// @details Thread context only; a negative duration waits indefinitely
-    ///          and a non-positive duration does not wait.
+    /// @details Thread context only. Use get() for a separate group snapshot.
     /// @complexity O(1)
     /// @blocking   Potentially blocking.
     [[nodiscard]] result wait_any(event_bits_t bits, event_bits_t* actual_bits = nullptr, bool clear_on_exit = false,
                                   milliseconds timeout = milliseconds{-1}) noexcept
     {
-        const tick_t  ticks = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
-        event_bits_t  dummy{0U};
-        event_bits_t* dst = (actual_bits != nullptr) ? actual_bits : &dummy;
-        return osal_event_flags_wait_any(&handle_, bits, dst, clear_on_exit, ticks);
+        const tick_t ticks = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
+        return detail::wait_event_flags(&handle_, bits, actual_bits, clear_on_exit, ticks, false);
     }
 
     /// @brief Waits until ALL of the specified bits are set.
     /// @param[in]  bits          Bits that must all be set.
-    /// @param[out] actual_bits   Optional output for the group value when unblocked.
+    /// @param[out] actual_bits   Matched bits before clearing, or zero on failure. May be null.
     /// @param[in]  clear_on_exit Whether matched bits are cleared before return.
     /// @param[in]  timeout       Maximum wait; a negative duration waits indefinitely.
-    /// @retval osal::ok()          All requested bits were set.
-    /// @retval error_code::timeout The wait expired.
+    /// @retval osal::ok()                     All requested bits were set.
+    /// @retval error_code::invalid_argument   The mask is zero or contains reserved bits.
+    /// @retval error_code::would_block        A zero-duration poll found no match.
+    /// @retval error_code::timeout            The timed wait expired.
     /// @par Other errors
     /// Backend errors are returned unchanged.
-    /// @details Thread context only; a negative duration waits indefinitely
-    ///          and a non-positive duration does not wait.
+    /// @details Thread context only. Use get() for a separate group snapshot.
     [[nodiscard]] result wait_all(event_bits_t bits, event_bits_t* actual_bits = nullptr, bool clear_on_exit = false,
                                   milliseconds timeout = milliseconds{-1}) noexcept
     {
-        const tick_t  ticks = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
-        event_bits_t  dummy{0U};
-        event_bits_t* dst = (actual_bits != nullptr) ? actual_bits : &dummy;
-        return osal_event_flags_wait_all(&handle_, bits, dst, clear_on_exit, ticks);
+        const tick_t ticks = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
+        return detail::wait_event_flags(&handle_, bits, actual_bits, clear_on_exit, ticks, true);
     }
 
     // ---- query -------------------------------------------------------------

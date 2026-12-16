@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Memory Footprint Calculator for micrOSAL
-Analyzes pool configurations and calculates RAM/FLASH usage per backend.
+Estimates selected static RAM costs, not linked firmware size.
 """
 
 import argparse
@@ -86,7 +86,7 @@ def calculate_backend_footprint(backend: str, overrides: Dict[str, int] = None) 
     total_bytes = 0
     details = []
     details.append(f"\n{'='*70}")
-    details.append(f"{backend} Backend Memory Footprint")
+    details.append(f"{backend} Backend Memory Footprint (estimated, selected pools only)")
     details.append(f"{'='*70}")
     details.append(f"\n{'Pool Type':<40} {'Count':>8} {'Per Item':>10} {'Total':>10}")
     details.append(f"{'-'*70}")
@@ -122,8 +122,8 @@ def calculate_queue_footprint(element_size: int, capacity: int) -> Tuple[int, Li
     details = []
     details.append(f"\nqueue<T, {capacity}> where sizeof(T) = {element_size}B:")
     details.append(f"  - Storage: {capacity} × {element_size}B = {storage}B")
-    details.append(f"  - Handle overhead: {handle}B")
-    details.append(f"  - Total per instance: {total}B")
+    details.append(f"  - Assumed overhead without diagnostics: {handle}B")
+    details.append(f"  - Estimated per instance: {total}B; verify sizeof on target with actual alignment and diagnostics")
 
     return total, details
 

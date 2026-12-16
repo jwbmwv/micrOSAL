@@ -12,10 +12,58 @@
 #include <osal/wait_signal.hpp>
 
 #include <atomic>
+#include <cstring>
 #include <utility>
 
 namespace osal_test
 {
+
+template<typename Check>
+void verify_event_and_stream_contracts(Check check)
+{
+    using osal::error_code;
+    constexpr osal::milliseconds poll{0};
+    constexpr osal::milliseconds finite{10};
+    osal::event_flags            flags;
+    check(flags.valid(), "event initialization");
+    if (!flags.valid())
+    {
+        return;
+    }
+    osal::event_bits_t actual{};
+    check(flags.set(7U).ok(), "post multiple flags");
+    check(flags.wait_any(9U, &actual, true, poll).ok() && actual == 1U && flags.get() == 6U, "consume only matches");
+    check(flags.wait_all(3U, &actual, true, poll) == error_code::would_block && actual == 0U && flags.get() == 6U,
+          "partial match does not clear flags");
+    check(flags.set(1U).ok() && flags.wait_all(3U, &actual, true, poll).ok() && actual == 3U && flags.get() == 4U,
+          "wait-all omits unrelated flags");
+    check(flags.wait_any(1U, &actual, false, finite) == error_code::timeout && actual == 0U, "finite expiry");
+    check(flags.wait_all(0U, nullptr, false, poll) == error_code::invalid_argument, "reject empty wait mask");
+
+    osal::stream_buffer<8, 4> stream;
+    check(stream.valid(), "stream initialization");
+    if (!stream.valid())
+    {
+        return;
+    }
+    char data[8]{};
+    check(stream.try_send("ab", 2) && stream.try_receive(data, sizeof(data)) == 0, "respect receive threshold");
+    check(stream.try_send("cdef", 4), "append to stream");
+    check(!stream.try_send("WXYZ", 4) && stream.available() == 6, "poll rejection writes nothing");
+    check(!stream.send_for("WXYZ", 4, finite) && stream.available() == 6, "timed rejection writes nothing");
+    if constexpr (osal::active_capabilities::has_isr_stream_buffer)
+    {
+        check(!stream.send_isr("WXYZ", 4).ok() && stream.available() == 6, "ISR rejection writes nothing");
+    }
+    check(stream.try_receive(data, 4) == 4 && std::memcmp(data, "abcd", 4) == 0, "preserve original bytes");
+    if constexpr (osal::active_capabilities::has_isr_stream_buffer)
+    {
+        check(stream.receive_isr(data, sizeof(data)) == 0, "ISR read respects threshold");
+    }
+    check(stream.try_send("WXYZ", 4) && stream.try_receive(data, sizeof(data)) == 6 &&
+              std::memcmp(data, "efWXYZ", 6) == 0,
+          "retry across ring wrap without duplicate prefix");
+}
 
 struct immovable_payload
 {

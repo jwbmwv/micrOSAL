@@ -898,16 +898,16 @@ extern "C" osal_result_t osal_c_event_flags_wait_any(osal_event_flags_handle* ha
                                                      osal_event_bits_t* actual_bits, int clear_on_exit,
                                                      osal_tick_t timeout)
 {
-    return to_c(
-        osal_event_flags_wait_any(OSAL_C_CAST(ef_h, handle), wait_bits, actual_bits, clear_on_exit != 0, timeout));
+    return to_c(osal::detail::wait_event_flags(OSAL_C_CAST(ef_h, handle), wait_bits, actual_bits, clear_on_exit != 0,
+                                               timeout, false));
 }
 
 extern "C" osal_result_t osal_c_event_flags_wait_all(osal_event_flags_handle* handle, osal_event_bits_t wait_bits,
                                                      osal_event_bits_t* actual_bits, int clear_on_exit,
                                                      osal_tick_t timeout)
 {
-    return to_c(
-        osal_event_flags_wait_all(OSAL_C_CAST(ef_h, handle), wait_bits, actual_bits, clear_on_exit != 0, timeout));
+    return to_c(osal::detail::wait_event_flags(OSAL_C_CAST(ef_h, handle), wait_bits, actual_bits, clear_on_exit != 0,
+                                               timeout, true));
 }
 
 extern "C" osal_result_t osal_c_event_flags_set_isr(osal_event_flags_handle* handle, osal_event_bits_t bits)

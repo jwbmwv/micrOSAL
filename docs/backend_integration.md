@@ -521,8 +521,8 @@ lifetime. ThreadX, PX5, Micrium, ChibiOS, embOS, VxWorks, NuttX and both CMSIS
 ports currently retain started timer handles and slots permanently; even a
 failed start attempt crosses this conservative boundary. Stopping a timer is
 not proof that an already-dispatched callback has finished. Keep its wrapper
-and callback context alive when `close()` fails. Zephyr reclamation is supported
-only in UP task context, not SMP or ISR context.
+and callback context alive when `close()` fails. Zephyr requires task context
+and, on SMP, a timer that has never been started.
 
 These restrictions must not be removed merely because a stop/delete function
 returns success. A port needs SDK-backed evidence that callback dispatch and

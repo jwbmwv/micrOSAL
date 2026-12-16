@@ -374,11 +374,7 @@ package "Event Flags (osal::event_flags)" as ef_pkg #FFF3E0 {
 ' ============================================================================
 package "Stream Buffer (osal::stream_buffer)" as sb_pkg #EDE7F6 {
 
-    package "Native (1 backend)" as sb_native #D1C4E9 {
-        [FreeRTOS\nxStreamBufferCreate\nxStreamBufferSendFromISR] as sb_fr
-    }
-
-    package "Emulated (16 backends)" as sb_emu #FFECB3 {
+    package "Emulated (17 backends)" as sb_emu #FFECB3 {
         component "emulated_stream_buffer.inl" as sb_inl #FFE082
         note bottom of sb_inl
           **SPSC ring + 2 binary semaphores**
@@ -392,6 +388,7 @@ package "Stream Buffer (osal::stream_buffer)" as sb_pkg #EDE7F6 {
           • ISR path: osal_semaphore_give_isr
         end note
 
+        [FreeRTOS] as sb_fr
         [Zephyr] as sb_zy
         [ThreadX] as sb_tx
         [PX5] as sb_px
@@ -410,6 +407,7 @@ package "Stream Buffer (osal::stream_buffer)" as sb_pkg #EDE7F6 {
         [CMSIS-RTOS2] as sb_c2
     }
 
+    sb_fr ..> sb_inl : #include
     sb_zy ..> sb_inl : #include
     sb_tx ..> sb_inl : #include
     sb_px ..> sb_inl : #include

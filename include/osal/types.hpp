@@ -204,8 +204,17 @@ using queue_depth_t = std::size_t;
 /// @brief Event flag bitmask — 32 bits, one bit per flag.
 using event_bits_t = std::uint32_t;
 
-/// @brief Maximum number of bits in an event flag group.
+/// @brief Number of usable low event bits. FreeRTOS reserves the top native byte.
+#if defined(OSAL_BACKEND_FREERTOS) && defined(OSAL_CFG_NATIVE_TICK_BITS) && OSAL_CFG_NATIVE_TICK_BITS == 16
+inline constexpr std::size_t EVENT_BITS_MAX = 8U;
+#elif defined(OSAL_BACKEND_FREERTOS) && (!defined(OSAL_CFG_NATIVE_TICK_BITS) || OSAL_CFG_NATIVE_TICK_BITS == 32)
+inline constexpr std::size_t EVENT_BITS_MAX = 24U;
+#else
 inline constexpr std::size_t EVENT_BITS_MAX = 32U;
+#endif
+
+/// @brief Mask of usable event bits for the configured native tick width.
+inline constexpr event_bits_t EVENT_BITS_MASK = std::numeric_limits<event_bits_t>::max() >> (32U - EVENT_BITS_MAX);
 
 /// @} // osal_types
 

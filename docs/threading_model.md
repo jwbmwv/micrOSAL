@@ -115,6 +115,7 @@ from ISR context.
 | `osal::thread` | Static task/context storage on embedded RTOS backends; heap-backed pthread control object on POSIX-family backends. Embedded backends use caller-managed stack storage; POSIX-family backends may use caller-supplied or native pthread-managed stacks. | Caller / backend |
 | `osal::timer` | Static pool on static-pool RTOS backends; heap-backed control object on POSIX-family backends | N/A |
 | `osal::event_flags` | Static pool on native/static-pool and shared-emulation backends; CMSIS-RTOS2 stores a native `osEventFlagsNew()` handle in a fixed backend slot | N/A |
+| `osal::stream_buffer` | One shared control slot plus two binary semaphores per stream; semaphore allocation follows backend policy | Inline `N + 1` bytes in C++, caller-owned `capacity + 1` bytes in C |
 | `osal::wait_set` | Heap-backed native wait-set object on POSIX, Linux, RTEMS, and INTEGRITY; native PX5 wait-set; unsupported elsewhere. Use `osal::object_wait_set` for portable OSAL-object waiting. | N/A |
 | `osal::barrier` | Heap-backed native pthread barrier on POSIX-family backends with native support; static-pool shared emulated barrier on other backends | N/A |
 | `osal::work_queue` | Native object or worker-thread wrapper. POSIX, Linux, RTEMS, and INTEGRITY use a heap-backed pthread worker; OSAL-thread based backends use caller-managed stack storage. | Caller / backend |

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file emulated_stream_buffer.inl
 /// @brief Portable emulated stream-buffer implementation.
-/// @details Provides FreeRTOS-compatible stream-buffer semantics using a
-///          lock-free SPSC byte ring backed by a caller-supplied static buffer,
+/// @details Provides all-or-nothing writes and thresholded reads using a
+///          SPSC byte ring backed by a caller-supplied static buffer,
 ///          with OS semaphores for blocking and ISR-safe signalling.
 ///
 ///          Design overview
@@ -21,17 +21,12 @@
 ///            available data). Consumer takes to block when below trigger.
 ///          • space_sem: given by consumer after read (notifies producer of
 ///            freed space). Producer takes to block when ring is full.
-///          Because consumer always reads ALL available bytes above the trigger
-///          (not just the amount that triggered wakeup), a binary semaphore is
-///          sufficient — the consumer drains the ring in a tight re-check loop
-///          before blocking again.
+///          Signals can coalesce: each side rechecks its predicate before waiting.
 ///
 ///          ISR safety:
 ///          • send_isr  : non-blocking write + osal_semaphore_give_isr(data_sem).
 ///          • receive_isr: non-blocking read   + osal_semaphore_give_isr(space_sem).
-///          • On backends with has_isr_semaphore == true the ISR paths are
-///            genuinely interrupt-safe.  On others they are NOT ISR-safe (same
-///            caveat as osal::semaphore::isr_give()).
+///          • ISR use requires has_isr_stream_buffer (including safe index atomics).
 ///
 ///          Prerequisites at the point of inclusion:
 ///          • <osal/osal.hpp> already included with the correct OSAL_BACKEND_*
@@ -91,6 +86,7 @@ extern "C"
         osal::active_traits::semaphore_handle_t space_sem;
     };
 
+    static_assert(OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE > 0U, "Stream buffer pool must not be empty.");
     static emu_sb_obj       emu_sb_pool[OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE];
     static std::atomic_bool emu_sb_used[OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE];
 
@@ -195,7 +191,7 @@ extern "C"
     osal::result osal_stream_buffer_create(osal::active_traits::stream_buffer_handle_t* handle, void* buffer,
                                            std::size_t capacity, std::size_t trigger_level) noexcept
     {
-        if (!handle || !buffer || capacity == 0U) [[unlikely]]
+        if (!handle || !buffer || capacity == 0U || capacity == SIZE_MAX || trigger_level > capacity) [[unlikely]]
         {
             return osal::error_code::invalid_argument;
         }
@@ -214,16 +210,18 @@ extern "C"
         s->tail.store(0U, std::memory_order_relaxed);
 
         // Binary semaphores — max_count = 1, both start empty.
-        const bool d_ok = osal_semaphore_create(&s->data_sem, 0U, 1U).ok();
-        const bool p_ok = osal_semaphore_create(&s->space_sem, 0U, 1U).ok();
-        if (!d_ok || !p_ok)
+        const auto data_status = osal_semaphore_create(&s->data_sem, 0U, 1U);
+        if (!data_status.ok())
         {
-            if (d_ok)
-            {
-                (void)osal_semaphore_destroy(&s->data_sem);
-            }
             emu_sb_release(s);
-            return osal::error_code::out_of_resources;
+            return data_status;
+        }
+        const auto space_status = osal_semaphore_create(&s->space_sem, 0U, 1U);
+        if (!space_status.ok())
+        {
+            (void)osal_semaphore_destroy(&s->data_sem);
+            emu_sb_release(s);
+            return space_status;
         }
 
         handle->native = s;
@@ -265,7 +263,7 @@ extern "C"
             return osal::error_code::invalid_argument;
         }
 
-        const osal::tick_t start = osal_clock_ticks();
+        const osal::tick_t start = timeout_ticks == osal::NO_WAIT ? 0U : osal_clock_ticks();
 
         while (true)
         {
@@ -305,6 +303,10 @@ extern "C"
             return osal::error_code::invalid_argument;
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
+        if (len > s->capacity)
+        {
+            return osal::error_code::invalid_argument;
+        }
         if (sb_free(s) < len)
         {
             return osal::error_code::timeout;
@@ -328,7 +330,7 @@ extern "C"
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
 
-        const osal::tick_t start = osal_clock_ticks();
+        const osal::tick_t start = timeout_ticks == osal::NO_WAIT ? 0U : osal_clock_ticks();
 
         while (true)
         {

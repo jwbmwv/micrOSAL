@@ -16,10 +16,10 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_timed_join` | no | yes | no | no | no | no | config-dependent (yes/no) | no | no | no | no | no | yes | no | no | no | no |
 | `has_thread_suspend_resume` | config-dependent (yes/no) | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_thread_local_data` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| `has_dynamic_thread_priority` | yes | yes | yes | yes | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `has_dynamic_thread_priority` | config-dependent (yes/no) | yes | yes | yes | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_task_notification` | yes | no | no | no | no | no | no | no | no | no | no | yes | no | no | no | no | no |
-| `has_stack_overflow_detection` | config-dependent (yes/no) | yes | no | no | no | no | no | no | yes | no | no | yes | no | no | no | no | no |
-| `has_cpu_load_stats` | config-dependent (yes/no) | yes | no | no | no | no | no | no | no | no | no | yes | no | no | no | no | no |
+| `has_stack_overflow_detection` | config-dependent (yes/no) | config-dependent (yes/no) | no | no | no | no | no | no | yes | no | no | yes | no | no | no | no | no |
+| `has_cpu_load_stats` | config-dependent (yes/no) | config-dependent (yes/no) | no | no | no | no | no | no | no | no | no | yes | no | no | no | no | no |
 | `has_isr_queue` | yes | yes | yes | yes | no | no | yes | yes | no | yes | yes | yes | no | no | no | yes | yes |
 | `has_timed_queue` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_timer` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
@@ -33,8 +33,8 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_native_work_queue` | no | yes | no | no | no | no | no | no | yes | no | no | no | no | no | no | no | no |
 | `has_isr_work_queue_submit` | no | yes | no | no | no | no | no | no | yes | no | no | no | no | no | no | no | no |
 | `has_native_memory_pool` | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | yes | yes |
-| `has_native_stream_buffer` | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
-| `has_isr_stream_buffer` | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
+| `has_native_stream_buffer` | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
+| `has_isr_stream_buffer` | std::atomic<std::size_t>::is_always_lock_free | std::atomic<std::size_t>::is_always_lock_free | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_native_message_buffer` | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_isr_message_buffer` | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_native_rwlock` | no | no | no | no | yes | yes | no | no | yes | no | no | no | yes | yes | yes | no | no |
@@ -42,7 +42,7 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_barrier` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_monotonic_clock` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_system_clock` | no | no | no | no | yes | yes | no | no | yes | no | no | no | yes | yes | yes | no | no |
-| `has_high_resolution` | no | yes | no | no | yes | yes | no | no | yes | no | yes | yes | yes | yes | yes | no | no |
+| `has_high_resolution` | no | config-dependent (yes/no) | no | no | yes | yes | no | no | yes | no | yes | yes | yes | yes | yes | no | no |
 | `can_reclaim_after_start` | yes | config-dependent (no/yes) | no | no | yes | yes | yes | no | no | no | no | no | yes | yes | yes | no | no |
 | `queue_max_item_bytes` | unbounded | unbounded | 64 B | 64 B | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | 4 B | unbounded |
 | `supports_explicit_mutex_protocol_none` | no | no | no | no | yes | yes | no | no | no | no | no | no | no | no | no | no | no |

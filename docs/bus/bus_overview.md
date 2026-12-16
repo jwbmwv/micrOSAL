@@ -7,7 +7,7 @@ existing MicrOSAL primitives.
 | --- | --- | --- |
 | Point-to-point | `osal::osal_bus<T, Capacity, BackendTag>` | Implemented on the generic backend and all delegated backends |
 | LCD pub/sub | `osal::osal_signal<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Implemented on the generic backend and all delegated backends |
-| Premium wrapper | `osal::osal_signal_premium<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Implemented; current Zephyr and mock backends expose backend-owned observer hooks, zero-copy still falls back to copy, and native routing remains a stub |
+| Premium wrapper | `osal::osal_signal_premium<T, MaxSubscribers, PerSubCapacity, BackendTag>` | Typed registry routing and observer hooks; `publish_zero_copy(T*)` copies. Use `osal::zero_copy_signal` for owned loans. |
 
 ## Current Backend Status
 
