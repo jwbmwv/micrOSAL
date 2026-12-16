@@ -74,9 +74,9 @@ TEST_CASE("object_wait_set: notification readiness is reported")
 
 TEST_CASE("object_wait_set: delayable work can be observed as pending")
 {
-    if constexpr (!osal::active_capabilities::has_timer)
+    if constexpr (!osal::delayable_work::is_supported)
     {
-        MESSAGE("Skipped - backend lacks timers");
+        MESSAGE("Skipped - backend does not support delayable work");
         return;
     }
 
