@@ -828,6 +828,7 @@ ZTEST(osal_isr_context, test_timer_isr_can_set_event_and_send_stream_data)
     if constexpr (!osal::active_capabilities::has_isr_event_flags || !osal::active_capabilities::has_isr_stream_buffer)
     {
         ztest_test_skip();
+        return;
     }
 
     osal::event_flags       events;

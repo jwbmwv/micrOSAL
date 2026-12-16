@@ -180,7 +180,7 @@ Eleven configurations are covered by automated builds or runtime suites:
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app (printf framework) | NuttX sim/nsh on x86-64 | ✅ in CI; **30/30 pass** last recorded rerun |
 | Zephyr (`native_sim`) | CMake / ztest | Native Linux process | ✅ v3.7.0 and v4.5.0 in CI. Targeted ISR and mutex-pool tests pass locally on NCS 3.4.1 / Zephyr 4.4.2; a full local rerun aborted at `osal_condvar.test_wait_for_timeout` |
-| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 122 passed, 1 expected skip locally; [CI timed out after ztest passed](https://github.com/jwbmwv/micrOSAL/actions/runs/49696067536/job/153081510455) |
+| Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 122 passed, 1 expected skip locally; [CI passed and stopped QEMU after the ztest verdict](https://github.com/jwbmwv/micrOSAL/actions/runs/49726030168/job/153180641733) |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | v3.7.0 LTS and v4.5.0: 122 passed each before [CI failed on artifact upload](https://github.com/jwbmwv/micrOSAL/actions/runs/49696067536). Physical hardware not tested |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
 | PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
