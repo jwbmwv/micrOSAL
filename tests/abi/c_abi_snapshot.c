@@ -110,6 +110,7 @@ int main(void)
     FIELD(osal_notification_handle, slot_count);
     FIELD(osal_notification_handle, valid);
     TYPE(osal_delayable_work_config);
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): the ABI stores the queue pointer, not the pointee.
     FIELD(osal_delayable_work_config, queue);
     FIELD(osal_delayable_work_config, func);
     FIELD(osal_delayable_work_config, arg);
@@ -118,6 +119,7 @@ int main(void)
     FIELD(osal_delayable_work_handle, timer);
     FIELD(osal_delayable_work_handle, mutex);
     FIELD(osal_delayable_work_handle, condvar);
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): the ABI stores the queue pointer, not the pointee.
     FIELD(osal_delayable_work_handle, queue);
     FIELD(osal_delayable_work_handle, func);
     FIELD(osal_delayable_work_handle, arg);
