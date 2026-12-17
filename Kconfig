@@ -48,7 +48,7 @@ config MICRO_OSAL_STRICT_TICK_INFERENCE
 
 choice MICRO_OSAL_DIAGNOSTICS_MODE
 	prompt "Diagnostics counter mode"
-	default MICRO_OSAL_DIAGNOSTICS_AUTO
+	default MICRO_OSAL_DIAGNOSTICS_OFF
 	help
 	  Select whether OSAL records resource and operation diagnostics.
 	  Automatic mode enables counters only when uint32 atomics are lock-free.

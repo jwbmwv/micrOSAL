@@ -180,7 +180,7 @@ if(OSAL_BACKEND STREQUAL "LINUX" OR OSAL_BACKEND STREQUAL "POSIX")
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/abi/compare_abi_snapshot.cmake")
 
         if(OSAL_TICK_WIDTH STREQUAL "32" AND OSAL_NATIVE_TICK_BITS STREQUAL "AUTO" AND
-           OSAL_DIAGNOSTICS STREQUAL "AUTO" AND (NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD STREQUAL "20"))
+           OSAL_DIAGNOSTICS STREQUAL "OFF" AND (NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD STREQUAL "20"))
             add_executable(test_cxx_abi_snapshot abi/cxx_abi_snapshot.cpp)
             target_link_libraries(test_cxx_abi_snapshot PRIVATE microsal)
             add_test(NAME test_cxx_abi_baseline

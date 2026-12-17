@@ -98,7 +98,7 @@ which have C linkage but take C++ parameter types.
 | --- | --- |
 | **Clock** | `osal_c_clock_monotonic_ms`, `_system_ms`, `_ticks`, `_tick_period_us`, `_high_resolution_ns`, `_high_resolution_resolution_ns`, `_high_resolution_supported` |
 | **Mutex** | `osal_c_mutex_create`, `_create_with_cfg`, `_create_with_policy`, `_consistent`, `_destroy`, `_lock`, `_try_lock`, `_unlock` |
-| **Diagnostics** | `osal_c_diagnostics_read` reads the shared global resource snapshot |
+| **Diagnostics** | `osal_c_diagnostics_read` reads shared resource lifetime gauges, not per-operation counters |
 | **Semaphore** | `osal_c_semaphore_create`, `_create_with_cfg`, `_destroy`, `_give`, `_give_isr`, `_take`, `_try_take` |
 | **Queue** | `osal_c_queue_create`, `_create_with_cfg`, `_destroy`, `_send`, `_send_isr`, `_receive`, `_receive_isr`, `_peek`, `_count`, `_free` |
 | **Mailbox** | No dedicated C handle; use `osal_c_queue_*` with `capacity = 1` |

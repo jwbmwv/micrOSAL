@@ -292,9 +292,9 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-Diagnostics default to `AUTO` (enabled when uint32 atomics are always
-lock-free). Set `-DOSAL_DIAGNOSTICS=OFF` for builds that should omit diagnostic
-counters, or `ON` to require lock-free diagnostics.
+Diagnostics default to `OFF` to avoid instrumentation overhead. Set
+`-DOSAL_DIAGNOSTICS=ON` to require lock-free diagnostic counters, or `AUTO` to
+enable them only when uint32 atomics are always lock-free.
 
 ### Bare-metal
 

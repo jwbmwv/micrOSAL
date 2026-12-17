@@ -184,11 +184,12 @@ public:
     {
         initialization_status_ = osal_mutex_create_config(&handle_, &cfg);
         valid_                 = initialization_status_.ok();
-        auto& counters         = diagnostics(diagnostic_resource::mutex);
-        counters.attempt(initialization_status_);
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::mutex).acquire();
+            }
         }
     }
 
@@ -230,7 +231,10 @@ public:
         if (status.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::mutex).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::mutex).release();
+            }
         }
         return status;
     }
@@ -258,15 +262,6 @@ public:
             timeout.count() == 0
                 ? osal_mutex_try_lock(&handle_)
                 : osal_mutex_lock(&handle_, timeout.count() < 0 ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout));
-        if constexpr (diagnostics_enabled)
-        {
-            auto& counters = diagnostics(diagnostic_resource::mutex);
-            counters.attempt(status);
-            if (status == error_code::timeout || status == error_code::would_block)
-            {
-                counters.contended();
-            }
-        }
         return status;
     }
     /// @brief Releases one ownership level and preserves backend errors.

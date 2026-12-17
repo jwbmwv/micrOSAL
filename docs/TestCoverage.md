@@ -77,10 +77,12 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
   newer patch request, and the installed tree is relocated before consumer
   configuration. The package test also builds and runs a pure-C11 consumer.
 - Linux x86-64 checks public C structure layouts/enumerations and representative
-  C++20 type layouts against the checked-in 1.0.0 ABI snapshot. This profile
-  catches accidental drift; it does not certify every target ABI.
-- Linux link probes accept a different minor and reject major, tick-width,
-  diagnostics and message-length type mismatches.
+  C++20 type layouts in the default diagnostics-off profile against the
+  checked-in 1.0.0 ABI snapshot. This profile catches accidental drift; it does
+  not certify every target ABI.
+- Linux link probes accept a different minor and an omitted diagnostics macro
+  against an `OFF` library, and reject major, tick-width, diagnostics and
+  message-length type mismatches.
 - Wait-set tests own pipes rather than assuming stdin is epoll-compatible.
 - Standalone configuration rejects version drift across the public header,
   CMake project, and Doxyfile. A hosted CTest script exercises matching,
@@ -132,13 +134,14 @@ sources.
   profile is simulated SMP evidence, not hardware qualification.
 
 See the [support matrix](backend_support.md) for the distinction between
-maintenance priority and test evidence. Local 1.0.0 reference runs used
-GCC 13.3, C++20 and default diagnostics unless noted.
+maintenance priority and test evidence. The latest Linux/POSIX runs below used
+GCC 13.3 and C++20. New builds default to `OFF`; benchmark entries name their
+diagnostics mode.
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
-| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 47/47; C++20 AUTO |
-| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43; C++20 AUTO |
+| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 47/47 default OFF; 46/46 explicit ON |
+| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43 explicit ON |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | Hosted regressions; production threads unsupported |
 | RTEMS / INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profiles | No native SDK validation |
 | FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 72/72 in each simulator allocation mode; static target cross-build with Arm GNU 13.2.1, compile-only |
@@ -158,18 +161,29 @@ timer interrupt path.
 
 ### Size and execution cost
 
-- **Linux x86-64:** on an Intel Core Ultra 7 268V with GCC 13.3, C++20,
-  `-O3 -DNDEBUG`, 32-bit OSAL ticks and AUTO diagnostics enabled, a binary
-  `osal::semaphore` occupied 56 bytes **plus** its backend allocation.
-  A native `sem_t` occupied 32 bytes. Median uncontended give/take cost was
-  62.6 ns per `checked_give()` / `try_take()` pair versus 15.9 ns per
-  `sem_post()` / `sem_trywait()` pair. Both began empty. Each sample timed
-  one million successful pairs with `steady_clock`, excluding setup and
-  cleanup; nine samples alternated which implementation ran first. The
-  difference includes ceiling enforcement and diagnostics, not just dispatch.
+- **Linux x86-64:** the default diagnostics-off profile stores an
+  `osal::semaphore` in 16 bytes and `osal::queue<std::uint32_t, 8>` in 48 bytes.
+  Explicit `ON`/lock-free `AUTO` adds per-instance diagnostic state; the same
+  semaphore is 56 bytes, plus its backend allocation.
+- **Linux x86-64 microbenchmark:** Intel Core Ultra 7 268V, GCC 13.3, C++20,
+  Release (`-O3 -DNDEBUG`), 32-bit OSAL ticks. Three runs each used the
+  benchmark's seven-sample median of 200,000 pairs; the table gives the median
+  across those runs in ns/pair:
+
+  | Operation | Diagnostics off | Diagnostics on | Standard-library comparison (off/on) |
+  | --- | ---: | ---: | ---: |
+  | Mutex lock/unlock | 4.41 | 4.36 | `std::mutex`: 2.06 / 2.20 |
+  | Binary semaphore give/take | 24.28 | 39.60 | `std::binary_semaphore`: 138.04 / 128.45 |
+  | Queue send/receive | 14.11 | 27.05 | `std::deque` push/pop: 1.45 / 1.60 |
+
+  The `std::deque` comparison is not synchronization-equivalent and is shown
+  only as a raw container baseline. These hosted results are not embedded
+  timing guarantees.
 - **FreeRTOS Cortex-M4F:** `arm-none-eabi-size` on the static `MinSizeRel`
-  archive (Arm GNU 13.2.1, `-Os`, 32-bit ticks) reported 13,239 bytes of text,
-  840 of data and 9,184 of BSS across the adapter, ABI guard and C bridge.
+  archive (Arm GNU 13.2.1, `-Os`, 32-bit ticks) reported 12,531 bytes of text,
+  840 of data and 8,608 of BSS across the adapter, ABI guard and C bridge with
+  the default diagnostics-off mode. `AUTO`, which enables diagnostics on this
+  target, reported 13,147, 840 and 9,184 bytes.
   These are **unlinked** object totals, not deployed FLASH/RAM usage.
 - **Zephyr:** CI uploads `size -A` for each Renode Cortex-M4F test ELF.
   The image includes the test application and kernel.

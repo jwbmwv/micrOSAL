@@ -308,11 +308,13 @@ public:
             return ok();
         }
         const result status = osal_timer_destroy(&handle_);
-        diagnostics(diagnostic_resource::timer).attempt(status);
         if (status.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::timer).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::timer).release();
+            }
         }
         return status;
     }
@@ -331,12 +333,13 @@ public:
 private:
     void record_initialization() noexcept
     {
-        valid_         = initialization_status_.ok();
-        auto& counters = diagnostics(diagnostic_resource::timer);
-        counters.attempt(initialization_status_);
+        valid_ = initialization_status_.ok();
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::timer).acquire();
+            }
         }
     }
 

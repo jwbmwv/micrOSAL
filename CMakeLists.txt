@@ -62,7 +62,9 @@ if(DEFINED CONFIG_MICRO_OSAL)
     endif()
     if(CONFIG_MICRO_OSAL_DIAGNOSTICS_ON)
         zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=1)
-    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_OFF)
+    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_AUTO)
+        zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=2)
+    else()
         zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=0)
     endif()
 
@@ -137,7 +139,7 @@ option(OSAL_ZEPHYR_TIMEOUT_64BIT
 option(OSAL_STRICT_TICK_INFERENCE
     "Treat ambiguous AUTO native tick inference as a CMake error instead of warning"
     OFF)
-set(OSAL_DIAGNOSTICS "AUTO" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
+set(OSAL_DIAGNOSTICS "OFF" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
 set_property(CACHE OSAL_DIAGNOSTICS PROPERTY STRINGS AUTO ON OFF)
 if(NOT OSAL_DIAGNOSTICS MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "Invalid OSAL_DIAGNOSTICS='${OSAL_DIAGNOSTICS}'. Use AUTO, ON, or OFF.")
@@ -225,7 +227,9 @@ target_compile_definitions(microsal
 
 if(OSAL_DIAGNOSTICS STREQUAL "ON")
     target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=1)
-elseif(OSAL_DIAGNOSTICS STREQUAL "OFF")
+elseif(OSAL_DIAGNOSTICS STREQUAL "AUTO")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=2)
+else()
     target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=0)
 endif()
 

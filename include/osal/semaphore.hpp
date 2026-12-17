@@ -165,11 +165,13 @@ public:
             return ok();
         }
         const result status = osal_semaphore_destroy(&handle_);
-        diagnostics(diagnostic_resource::semaphore).attempt(status);
         if (status.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::semaphore).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::semaphore).release();
+            }
         }
         return status;
     }
@@ -184,7 +186,6 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
         }
         return status;
     }
@@ -199,7 +200,6 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
         }
         return status;
     }
@@ -238,11 +238,9 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
             if (status == error_code::timeout || status == error_code::would_block)
             {
                 operations_.contended();
-                diagnostics(diagnostic_resource::semaphore).contended();
             }
         }
         return status;
@@ -338,11 +336,12 @@ private:
                                      ? result{error_code::invalid_argument}
                                      : osal_semaphore_create(&handle_, initial_count, max_count);
         valid_                 = initialization_status_.ok();
-        auto& counters         = diagnostics(diagnostic_resource::semaphore);
-        counters.attempt(initialization_status_);
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::semaphore).acquire();
+            }
         }
     }
 

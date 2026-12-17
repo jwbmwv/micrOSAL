@@ -739,9 +739,11 @@ typedef uint32_t osal_tick_t;
     osal_result_t osal_c_mutex_create(osal_mutex_handle* handle, int recursive);
 
     /**
-     * @brief Reads the process-wide diagnostic counters for one resource category.
+     * @brief Reads process-wide resource lifetime gauges for one resource category.
      * @param[in]  resource  Resource category; must name a defined diagnostic resource.
      * @param[out] snapshot  Receives the sampled counters and gauges; must not be null.
+     * @details OSAL handle operations update lifetime gauges only; per-operation counters are not
+     *          automatically updated in this global snapshot.
      * @return @c OSAL_OK on success, @c OSAL_NOT_SUPPORTED when diagnostics are disabled, or
      *         @c OSAL_INVALID_ARGUMENT for an invalid resource or null output.
      */

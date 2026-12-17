@@ -26,7 +26,8 @@ inline constexpr std::size_t abi_native_tick_width = OSAL_CFG_NATIVE_TICK_BITS;
 inline constexpr std::size_t abi_native_tick_width = 0U;
 #endif
 
-#if !defined(OSAL_CFG_DIAGNOSTICS)
+// An undefined mode is the same configuration as an explicit 0 (off).
+#if !defined(OSAL_CFG_DIAGNOSTICS) || OSAL_CFG_DIAGNOSTICS == 0
 inline constexpr unsigned abi_diagnostics_mode = 0U;
 #elif OSAL_CFG_DIAGNOSTICS == 1
 inline constexpr unsigned abi_diagnostics_mode = 1U;

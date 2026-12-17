@@ -516,6 +516,7 @@ void verify_policy_and_diagnostics(Check check)
     }
     check(queue.send(42).ok(), "first checked queue send succeeds");
     check(!queue.try_send(43), "full queue rejects nonblocking send");
+    check(queue.count() == 1U, "queue count samples backlog for diagnostics");
     const auto statistics = queue.statistics();
     if constexpr (osal::diagnostics_enabled)
     {

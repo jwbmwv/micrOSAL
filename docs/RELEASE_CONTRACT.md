@@ -397,11 +397,13 @@ allocating a timer. Scheduling returns `not_initialized`, `close()` returns
 `diagnostic_snapshot` / `diagnostic_counters` provide allocation-free 32-bit
 counters and independently sampled gauges. Global resource snapshots cover
 owning C/C++ frontend handles and the instrumented shared emulated memory/work
-control pools. Instance queue/work statistics record task-context operations,
-failures, drops and observed backlog; loan transports expose their own pool
-and delivery statistics. Capacity zero means unknown/unbounded, not an empty
-kernel pool. These are instrumentation scopes, not an inventory of every
-native SDK allocation.
+control pools. They track resource lifetime gauges; OSAL operations do not
+update global attempt, success, failure, contention or drop counters. Instance
+queue, semaphore and work-queue statistics record task-context operations;
+queue/work-queue snapshots also record failures, drops and observed backlog.
+Loan transports expose their own pool and delivery statistics. Capacity zero
+means unknown/unbounded, not an empty kernel pool. These are instrumentation
+scopes, not an inventory of every native SDK allocation.
 
 Snapshots are approximate under concurrency; counters wrap modulo 2^32. They
 are not transactionally consistent, resettable performance traces or hardware
@@ -411,11 +413,17 @@ high-water marks measure occupied control slots. Queue/work backlog is an
 observation, not a guarantee that a worker has remained idle since the snapshot.
 `osal_c_diagnostics_read` exposes the same global resource snapshots to C.
 Standalone CMake selects the mode with `OSAL_DIAGNOSTICS=AUTO|ON|OFF`, default
-`AUTO`; Zephyr exposes the equivalent Kconfig choice. `AUTO` enables counters
-only when uint32 atomics are always lock-free. Explicit `ON` is rejected at
-compile time on targets without that property. `OFF` returns zero snapshots
-from C++ diagnostic objects and `not_supported` from the C read API, while
-invalid C arguments still return `invalid_argument`.
+`OFF`; Zephyr exposes the equivalent Kconfig choice, also defaulting to `OFF`.
+Both export the mode as `OSAL_CFG_DIAGNOSTICS`. Builds that compile MicrOSAL
+sources directly set that macro themselves: undefined or `0` is off, `1` is on
+and `2` is automatic. `AUTO` enables counters only when uint32 atomics are
+always lock-free.
+Explicit `ON` is rejected at compile time on targets without that property.
+`OFF` returns zero snapshots from C++ diagnostic objects and `not_supported`
+from the C read API, while invalid C arguments still return `invalid_argument`.
+The diagnostics mode also affects the layout of C++ objects with per-instance
+counters. Keep the setting consistent across the library and its consumers;
+the build exports the setting and the ABI guard rejects mismatches.
 
 ### Native-port limitations
 

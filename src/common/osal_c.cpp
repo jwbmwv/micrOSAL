@@ -169,11 +169,12 @@ inline osal_result_t to_c(osal::result r) noexcept
 
 inline osal_result_t record_c_creation(osal::diagnostic_resource resource, osal::result status) noexcept
 {
-    auto& counters = osal::diagnostics(resource);
-    counters.attempt(status);
-    if (status.ok())
+    if constexpr (osal::diagnostics_enabled)
     {
-        counters.acquire();
+        if (status.ok())
+        {
+            osal::diagnostics(resource).acquire();
+        }
     }
     return to_c(status);
 }
@@ -183,9 +184,12 @@ osal_result_t record_c_destruction(osal::diagnostic_resource resource, Handle* h
 {
     const bool owned  = handle != nullptr && handle->native != nullptr;
     const auto status = destroy(handle);
-    if (owned && status.ok())
+    if constexpr (osal::diagnostics_enabled)
     {
-        osal::diagnostics(resource).release();
+        if (owned && status.ok())
+        {
+            osal::diagnostics(resource).release();
+        }
     }
     return to_c(status);
 }

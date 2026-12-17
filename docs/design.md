@@ -188,8 +188,8 @@ extern "C" {
 > C11-compatible wrappers.  See [docs/c_api.md](c_api.md) for details.
 
 The selected backend supplies the definitions. For example, `mutex::checked_lock()`
-checks initialization, selects the polling or blocking call, records enabled
-diagnostics and returns the acquisition status. Higher-level helpers can
+checks initialization, selects the polling or blocking call and returns the
+acquisition status. Higher-level helpers can
 compose these wrappers without introducing new backend entry points.
 
 ---
@@ -1125,9 +1125,9 @@ can leave an indefinite waiter blocked even when an object is ready.
 The signal, objects, wait set and callback state must outlive every operation;
 do not mutate wait-set registrations concurrently with waiting.
 Before destroying a signal, quiesce all waiting consumers and notifying producers.
-Its raw native semaphore participates in the global semaphore diagnostics:
-creation attempts are recorded, successful creation acquires one live resource,
-and only successful native destruction releases it. Destruction is best-effort;
+Its raw native semaphore participates in the global semaphore lifetime gauges:
+successful creation acquires one live resource, and only successful native
+destruction releases it. Destruction is best-effort;
 a destroy failure leaves the diagnostic live count outstanding. Notification,
 including ISR notification, does not update these ownership counters.
 

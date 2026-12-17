@@ -79,18 +79,21 @@ static std::atomic_bool emu_wq_used[OSAL_EMULATED_WQ_POOL_SIZE];
 
 static emulated_wq_obj* emu_wq_acquire() noexcept
 {
-    auto& diagnostics = osal::diagnostics(osal::diagnostic_resource::emulated_work_queue);
-    diagnostics.set_capacity(OSAL_EMULATED_WQ_POOL_SIZE);
+    if constexpr (osal::diagnostics_enabled)
+    {
+        osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).set_capacity(OSAL_EMULATED_WQ_POOL_SIZE);
+    }
     for (std::size_t i = 0U; i < OSAL_EMULATED_WQ_POOL_SIZE; ++i)
     {
         if (!emu_wq_used[i].exchange(true, std::memory_order_acq_rel))
         {
-            diagnostics.attempt(osal::ok());
-            diagnostics.acquire();
+            if constexpr (osal::diagnostics_enabled)
+            {
+                osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).acquire();
+            }
             return &emu_wq_pool[i];
         }
     }
-    diagnostics.attempt(osal::error_code::out_of_resources);
     return nullptr;
 }
 
@@ -100,7 +103,10 @@ static void emu_wq_release(emulated_wq_obj* p) noexcept
     {
         if (&emu_wq_pool[i] == p)
         {
-            osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).release();
+            if constexpr (osal::diagnostics_enabled)
+            {
+                osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).release();
+            }
             emu_wq_used[i].store(false, std::memory_order_release);
             return;
         }
