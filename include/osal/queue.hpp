@@ -135,12 +135,16 @@ public:
         : initialization_status_(osal_queue_create(&handle_, storage_, sizeof(T), N)),
           valid_(initialization_status_.ok())
     {
-        auto& counters = diagnostics(diagnostic_resource::queue);
-        counters.attempt(initialization_status_);
-        operations_.set_capacity(N);
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.set_capacity(N);
+        }
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::queue).acquire();
+            }
         }
     }
 
@@ -178,12 +182,14 @@ public:
             return ok();
         }
         const result status = osal_queue_destroy(&handle_);
-        diagnostics(diagnostic_resource::queue).attempt(status);
         if (status.ok())
         {
             valid_ = false;
-            operations_.set_backlog(0);
-            diagnostics(diagnostic_resource::queue).release();
+            if constexpr (diagnostics_enabled)
+            {
+                operations_.set_backlog(0);
+                diagnostics(diagnostic_resource::queue).release();
+            }
         }
         return status;
     }
@@ -191,6 +197,8 @@ public:
     /// @brief Independently sampled gauges and modulo-2^32 operation counters.
     /// @details ISR operations are intentionally excluded. Backlog is the last
     ///          thread-context observation, not a synchronization predicate.
+    ///          It is sampled by count(); send/receive operations do not query
+    ///          the backend solely to update this gauge.
     ///          Drops count sends rejected by capacity/backpressure, not invalid
     ///          handles. Global in_use/high water measure owned queue handles.
     /// @return Approximate per-object operation counters and backlog gauges.
@@ -364,19 +372,14 @@ private:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            auto& counters = diagnostics(diagnostic_resource::queue);
-            counters.attempt(status);
             if (status == error_code::timeout || status == error_code::would_block || status == error_code::overflow)
             {
                 operations_.contended();
-                counters.contended();
                 if (sending)
                 {
                     operations_.dropped();
-                    counters.dropped();
                 }
             }
-            (void)count();
         }
         return status;
     }

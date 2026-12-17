@@ -8,7 +8,6 @@
 ///          | Feature              | Premium backend   | Generic / fallback    |
 ///          |----------------------|-------------------|-----------------------|
 ///          | subscribe_observer() | native callback   | stored in local array |
-///          | publish_zero_copy(T*)| copying overload  | copying overload      |
 ///          | route_to()           | typed registry    | typed registry        |
 ///
 ///          Observer callbacks are invoked synchronously during publish() on
@@ -28,7 +27,6 @@
 ///          topic.subscribe_observer([](const std::uint32_t& v) noexcept { ... });
 ///
 ///          topic.publish(99U);       // fans out to queue-subs AND observer-subs
-///          topic.publish_zero_copy(&v); // compatibility copying overload
 ///          @endcode
 ///
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
@@ -58,8 +56,8 @@ namespace osal
 // osal_signal_premium
 // ---------------------------------------------------------------------------
 
-/// @brief Premium pub/sub topic — extends osal_signal with observer support,
-///        copying pointer publish, and typed registry routing.
+/// @brief Premium pub/sub topic — extends osal_signal with observer support
+///        and typed registry routing.
 ///
 /// @tparam T               Message type.
 /// @tparam MaxSubscribers  Maximum queue-based subscribers (inherited limit).
@@ -180,20 +178,6 @@ public:
             any |= invoke_observers(msg);
         }
         return any;
-    }
-
-    /// @brief Publishes a message through a borrowed pointer by copying its value.
-    /// @param[in] ptr  Non-null pointer to a message that remains valid for this call.
-    /// @details Use zero_copy_signal::publish_zero_copy(producer_loan&&) for
-    ///          ownership-preserving transport; this overload always copies.
-    /// @return @c true if a queue subscriber or observer accepted the copied message.
-    [[nodiscard]] bool publish_zero_copy(T* ptr) noexcept
-    {
-        if (ptr == nullptr)
-        {
-            return false;
-        }
-        return publish(*ptr);
     }
 
     // ---- typed routing ----------------------------------------------------

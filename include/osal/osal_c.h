@@ -5,21 +5,27 @@
  * @details Allows C code to use all major OSAL primitives — mutex, semaphore,
  *          queue, mailbox (via a single-slot queue), thread, timer, event
  *          flags, clock, condvar, work queue, notification, delayable work,
- *          memory pool, and read-write lock — without requiring a C++
- *          compiler.
+ *          memory pool, and read-write lock. Compile callers as C11 and link
+ *          against the matching C++ library. Zero-initialize owning handles
+ *          before first use and do not copy live handles.
  *
  *          Usage from C:
  *          @code
  *          #include <osal/osal_c.h>
  *
- *          osal_mutex_handle mtx;
- *          osal_c_mutex_create(&mtx, 0);
- *          osal_c_mutex_lock(&mtx, OSAL_WAIT_FOREVER);
- *          osal_c_mutex_unlock(&mtx);
- *          osal_c_mutex_destroy(&mtx);
+ *          int main(void) {
+ *              osal_mutex_handle mtx = {0};
+ *              if (osal_c_mutex_create(&mtx, 0) != OSAL_OK)
+ *                  return 1;
+ *              osal_result_t status = osal_c_mutex_lock(&mtx, OSAL_WAIT_FOREVER);
+ *              if (status == OSAL_OK) {
+ *                  // Critical section.
+ *                  if (osal_c_mutex_unlock(&mtx) != OSAL_OK)
+ *                      return 1;
+ *              }
+ *              return osal_c_mutex_destroy(&mtx) == OSAL_OK && status == OSAL_OK ? 0 : 1;
+ *          }
  *          @endcode
- *
- *          Link against the microsal library (which contains the C++ bridge).
  *
  * @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
  */
@@ -245,7 +251,7 @@ typedef uint32_t osal_tick_t;
         OSAL_MUTEX_ROBUST     = 1
     } osal_mutex_robustness;
 
-    /** Separate descriptor preserves the legacy osal_mutex_config layout. */
+    /** Extended creation options for explicit mutex policies. */
     typedef struct
     {
         int                   recursive;
@@ -358,6 +364,7 @@ typedef uint32_t osal_tick_t;
     /* ======================================================================== */
 
     /**
+     * Zero-initialize owning handles before first creation. Do not copy live handles.
      * Backend-backed handles are layout-compatible with
      * osal::active_traits::*_handle_t (which is `struct { void* native; }`).
      */
@@ -732,9 +739,11 @@ typedef uint32_t osal_tick_t;
     osal_result_t osal_c_mutex_create(osal_mutex_handle* handle, int recursive);
 
     /**
-     * @brief Reads the process-wide diagnostic counters for one resource category.
+     * @brief Reads process-wide resource lifetime gauges for one resource category.
      * @param[in]  resource  Resource category; must name a defined diagnostic resource.
      * @param[out] snapshot  Receives the sampled counters and gauges; must not be null.
+     * @details OSAL handle operations update lifetime gauges only; per-operation counters are not
+     *          automatically updated in this global snapshot.
      * @return @c OSAL_OK on success, @c OSAL_NOT_SUPPORTED when diagnostics are disabled, or
      *         @c OSAL_INVALID_ARGUMENT for an invalid resource or null output.
      */
@@ -844,7 +853,8 @@ typedef uint32_t osal_tick_t;
      * @brief Takes one semaphore permit, waiting up to the specified timeout.
      * @param[in,out] handle   Initialized semaphore handle.
      * @param[in]     timeout  Maximum wait in ticks; @c OSAL_NO_WAIT polls and @c OSAL_WAIT_FOREVER waits indefinitely.
-     * @return @c OSAL_OK on success; otherwise a canonical timeout, initialization, or backend error.
+     * @return @c OSAL_OK on success; @c OSAL_WOULD_BLOCK for an empty poll on reference backends,
+     *         @c OSAL_TIMEOUT on finite expiry, or an initialization or backend error.
      */
     osal_result_t osal_c_semaphore_take(osal_semaphore_handle* handle, osal_tick_t timeout);
 
@@ -890,7 +900,8 @@ typedef uint32_t osal_tick_t;
      * @param[in,out] handle   Initialized queue handle.
      * @param[in]     item     Pointer to one item of the configured item size.
      * @param[in]     timeout  Maximum wait in ticks; @c OSAL_NO_WAIT polls and @c OSAL_WAIT_FOREVER waits indefinitely.
-     * @return @c OSAL_OK on success; @c OSAL_TIMEOUT when waiting expires; otherwise a canonical backend error.
+     * @return @c OSAL_OK on success; @c OSAL_WOULD_BLOCK for a full poll on reference backends,
+     *         @c OSAL_TIMEOUT on finite expiry, or another backend error.
      */
     osal_result_t osal_c_queue_send(osal_queue_handle* handle, const void* item, osal_tick_t timeout);
 
@@ -909,7 +920,8 @@ typedef uint32_t osal_tick_t;
      * @param[in,out] handle   Initialized queue handle.
      * @param[out]    item     Writable storage for one item of the configured item size.
      * @param[in]     timeout  Maximum wait in ticks; @c OSAL_NO_WAIT polls and @c OSAL_WAIT_FOREVER waits indefinitely.
-     * @return @c OSAL_OK on success; @c OSAL_TIMEOUT when waiting expires; otherwise a canonical backend error.
+     * @return @c OSAL_OK on success; @c OSAL_WOULD_BLOCK for an empty poll on reference backends,
+     *         @c OSAL_TIMEOUT on finite expiry, or another backend error.
      */
     osal_result_t osal_c_queue_receive(osal_queue_handle* handle, void* item, osal_tick_t timeout);
 
@@ -1071,7 +1083,7 @@ typedef uint32_t osal_tick_t;
      * @note The returned pointer is borrowed; this function does not transfer ownership.
      *
      * @code
-     * osal_tls_key_handle tls;
+     * osal_tls_key_handle tls = {0};
      * if (osal_c_tls_key_create(&tls) == OSAL_OK)
      * {
      *     int worker_id = 7;

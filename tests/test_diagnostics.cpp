@@ -84,9 +84,15 @@ TEST_CASE("diagnostics: live resources and high water follow initialization and 
         REQUIRE(second.valid());
         CHECK(counters.snapshot().in_use == before.in_use + 2U);
         CHECK(counters.snapshot().high_water >= before.in_use + 2U);
+        REQUIRE(first.checked_give().ok());
+        REQUIRE(first.checked_take(osal::milliseconds{0}).ok());
+        CHECK(counters.snapshot().attempts == before.attempts);
+        CHECK(counters.snapshot().successes == before.successes);
+        CHECK(counters.snapshot().failures == before.failures);
         osal::semaphore invalid{osal::semaphore_type::counting, 0U, 0U};
         CHECK_FALSE(invalid.valid());
-        CHECK(counters.snapshot().failures == before.failures + 1U);
+        CHECK(counters.snapshot().attempts == before.attempts);
+        CHECK(counters.snapshot().failures == before.failures);
         CHECK(counters.snapshot().in_use == before.in_use + 2U);
         CHECK(first.close().ok());
         CHECK(counters.snapshot().in_use == before.in_use + 1U);
@@ -94,6 +100,27 @@ TEST_CASE("diagnostics: live resources and high water follow initialization and 
         CHECK(first.close().ok());
         CHECK(counters.snapshot().attempts == closed.attempts);
     }
+    CHECK(counters.snapshot().in_use == before.in_use);
+}
+
+TEST_CASE("diagnostics: mutex operation counters are not shared globally")
+{
+    auto&      counters = osal::diagnostics(osal::diagnostic_resource::mutex);
+    const auto before   = counters.snapshot();
+    if constexpr (!osal::diagnostics_enabled)
+    {
+        return;
+    }
+
+    osal::mutex mutex;
+    REQUIRE(mutex.valid());
+    CHECK(counters.snapshot().in_use == before.in_use + 1U);
+    REQUIRE(mutex.checked_lock().ok());
+    REQUIRE(mutex.checked_unlock().ok());
+    CHECK(counters.snapshot().attempts == before.attempts);
+    CHECK(counters.snapshot().successes == before.successes);
+    CHECK(counters.snapshot().failures == before.failures);
+    CHECK(mutex.close().ok());
     CHECK(counters.snapshot().in_use == before.in_use);
 }
 
@@ -116,6 +143,8 @@ TEST_CASE("diagnostics: queue failures, drops, and backlog are observed without 
     REQUIRE(queue.valid());
     REQUIRE(queue.try_send(1));
     CHECK_FALSE(queue.try_send(2));
+    CHECK(queue.statistics().backlog == 0U);
+    CHECK(queue.count() == 1U);
     auto stats = queue.statistics();
     CHECK(stats.capacity == 1U);
     CHECK(stats.backlog == 1U);
@@ -124,11 +153,16 @@ TEST_CASE("diagnostics: queue failures, drops, and backlog are observed without 
     CHECK(stats.failures == 1U);
     CHECK(stats.drops == 1U);
     CHECK(stats.contention == 1U);
-    CHECK(counters.snapshot().drops == before.drops + 1U);
-    CHECK(counters.snapshot().failures == before.failures + 1U);
+    CHECK(counters.snapshot().attempts == before.attempts);
+    CHECK(counters.snapshot().successes == before.successes);
+    CHECK(counters.snapshot().failures == before.failures);
+    CHECK(counters.snapshot().contention == before.contention);
+    CHECK(counters.snapshot().drops == before.drops);
     int value{};
     REQUIRE(queue.try_receive(value));
     CHECK(value == 1);
+    CHECK(queue.statistics().backlog == 1U);
+    CHECK(queue.count() == 0U);
     CHECK(queue.statistics().backlog == 0U);
     CHECK_FALSE(queue.try_receive(value));
     CHECK(queue.statistics().failures == 2U);
@@ -172,7 +206,11 @@ TEST_CASE("diagnostics: work queue observes backlog, contention, and rejected su
     CHECK(work.statistics().drops == 1U);
     CHECK(work.statistics().failures == 1U);
     CHECK(work.statistics().contention == 1U);
-    CHECK(counters.snapshot().drops == before.drops + 1U);
+    CHECK(counters.snapshot().attempts == before.attempts);
+    CHECK(counters.snapshot().successes == before.successes);
+    CHECK(counters.snapshot().failures == before.failures);
+    CHECK(counters.snapshot().contention == before.contention);
+    CHECK(counters.snapshot().drops == before.drops);
     const auto blocked_flush = work.flush(osal::milliseconds{0});
     CHECK((blocked_flush == osal::error_code::timeout || blocked_flush == osal::error_code::overflow ||
            blocked_flush == osal::error_code::would_block));

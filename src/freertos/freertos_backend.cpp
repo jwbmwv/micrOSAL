@@ -122,6 +122,15 @@ constexpr TickType_t to_freertos_ticks(osal::tick_t t) noexcept
         t);  // NOLINT(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
 }
 
+constexpr osal::result wait_result(BaseType_t rc, osal::tick_t timeout) noexcept
+{
+    if (rc == pdTRUE)
+    {
+        return osal::ok();
+    }
+    return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+}
+
 constexpr osal::priority_t freertos_to_osal_priority(UBaseType_t priority) noexcept
 {
     constexpr UBaseType_t fr_max = static_cast<UBaseType_t>(configMAX_PRIORITIES - 1U);
@@ -991,7 +1000,7 @@ extern "C"
         }
         const BaseType_t rc =
             xSemaphoreTake(static_cast<SemaphoreHandle_t>(handle->native), to_freertos_ticks(timeout_ticks));
-        return (rc == pdTRUE) ? osal::ok() : osal::error_code::timeout;
+        return wait_result(rc, timeout_ticks);
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -1060,7 +1069,7 @@ extern "C"
         }
         const BaseType_t rc =
             xQueueSend(static_cast<QueueHandle_t>(handle->native), item, to_freertos_ticks(timeout_ticks));
-        return (rc == pdTRUE) ? osal::ok() : osal::error_code::timeout;
+        return wait_result(rc, timeout_ticks);
     }
 
     // Calls xQueueSendFromISR and yields if a higher-priority task was unblocked.
@@ -1085,7 +1094,7 @@ extern "C"
         }
         const BaseType_t rc =
             xQueueReceive(static_cast<QueueHandle_t>(handle->native), item, to_freertos_ticks(timeout_ticks));
-        return (rc == pdTRUE) ? osal::ok() : osal::error_code::timeout;
+        return wait_result(rc, timeout_ticks);
     }
 
     // Calls xQueueReceiveFromISR and yields if a higher-priority task was unblocked.

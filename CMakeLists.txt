@@ -62,7 +62,9 @@ if(DEFINED CONFIG_MICRO_OSAL)
     endif()
     if(CONFIG_MICRO_OSAL_DIAGNOSTICS_ON)
         zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=1)
-    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_OFF)
+    elseif(CONFIG_MICRO_OSAL_DIAGNOSTICS_AUTO)
+        zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=2)
+    else()
         zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=0)
     endif()
 
@@ -78,7 +80,7 @@ endif()
 # Standalone cmake project
 # ---------------------------------------------------------------------------
 project(microsal
-    VERSION 0.3.0
+    VERSION 1.0.0
     LANGUAGES C CXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_version.cmake)
@@ -98,6 +100,8 @@ set_property(CACHE OSAL_BACKEND PROPERTY STRINGS
 
 option(OSAL_BUILD_TESTS     "Build OSAL unit tests"    OFF)
 option(OSAL_BUILD_EXAMPLES  "Build OSAL examples"      OFF)
+option(OSAL_BUILD_STRESS_TESTS "Build Linux resource stress tests" OFF)
+option(OSAL_BUILD_BENCHMARKS "Build Linux microbenchmarks" OFF)
 option(OSAL_REQUIRE_STD_EXPECTED
     "Require std::expected adapters in the selected compiler/standard-library configuration"
     OFF)
@@ -135,7 +139,7 @@ option(OSAL_ZEPHYR_TIMEOUT_64BIT
 option(OSAL_STRICT_TICK_INFERENCE
     "Treat ambiguous AUTO native tick inference as a CMake error instead of warning"
     OFF)
-set(OSAL_DIAGNOSTICS "AUTO" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
+set(OSAL_DIAGNOSTICS "OFF" CACHE STRING "Diagnostics counters: AUTO, ON, or OFF")
 set_property(CACHE OSAL_DIAGNOSTICS PROPERTY STRINGS AUTO ON OFF)
 if(NOT OSAL_DIAGNOSTICS MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "Invalid OSAL_DIAGNOSTICS='${OSAL_DIAGNOSTICS}'. Use AUTO, ON, or OFF.")
@@ -223,7 +227,9 @@ target_compile_definitions(microsal
 
 if(OSAL_DIAGNOSTICS STREQUAL "ON")
     target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=1)
-elseif(OSAL_DIAGNOSTICS STREQUAL "OFF")
+elseif(OSAL_DIAGNOSTICS STREQUAL "AUTO")
+    target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=2)
+else()
     target_compile_definitions(microsal PUBLIC OSAL_CFG_DIAGNOSTICS=0)
 endif()
 
@@ -384,7 +390,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/microsal-config-version.cmake
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMinorVersion
+    COMPATIBILITY SameMajorVersion
 )
 
 install(TARGETS microsal
@@ -396,6 +402,10 @@ install(TARGETS microsal
 
 install(DIRECTORY include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+install(FILES LICENSE NOTICE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/microsal
 )
 
 install(EXPORT microsal-config
@@ -419,4 +429,11 @@ endif()
 
 if(OSAL_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(OSAL_BUILD_BENCHMARKS)
+    if(NOT _OSAL_BACKEND_UPPER STREQUAL "LINUX")
+        message(FATAL_ERROR "OSAL_BUILD_BENCHMARKS is currently supported only with OSAL_BACKEND=LINUX.")
+    endif()
+    add_subdirectory(benchmarks)
 endif()

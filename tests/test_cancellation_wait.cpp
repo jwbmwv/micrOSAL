@@ -733,7 +733,7 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         }
     }
 
-    TEST_CASE("event wait: native semaphore ownership is counted globally")
+    TEST_CASE("event wait: native semaphore lifetime gauges are counted globally")
     {
         auto&      counters = osal::diagnostics(osal::diagnostic_resource::semaphore);
         const auto before   = counters.snapshot();
@@ -746,8 +746,8 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
             if constexpr (osal::diagnostics_enabled)
             {
                 CHECK(created.in_use == before.in_use + 2U);
-                CHECK(created.attempts == before.attempts + 2U);
-                CHECK(created.successes == before.successes + 2U);
+                CHECK(created.attempts == before.attempts);
+                CHECK(created.successes == before.successes);
                 CHECK(created.high_water >= created.in_use);
             }
             CHECK(first.notify().ok());
@@ -764,8 +764,8 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         if constexpr (osal::diagnostics_enabled)
         {
             CHECK(destroyed.in_use == before.in_use);
-            CHECK(destroyed.attempts == before.attempts + 4U);
-            CHECK(destroyed.successes == before.successes + 4U);
+            CHECK(destroyed.attempts == before.attempts);
+            CHECK(destroyed.successes == before.successes);
         }
     }
 
@@ -815,8 +815,8 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         if constexpr (osal::diagnostics_enabled)
         {
             CHECK(failed.in_use == before.in_use + 1U);
-            CHECK(failed.attempts == before.attempts + 2U);
-            CHECK(failed.failures == before.failures + 1U);
+            CHECK(failed.attempts == before.attempts);
+            CHECK(failed.failures == before.failures);
         }
         // The mock reported failure after native cleanup; balance the fixture gauge.
         counters.release();
@@ -839,8 +839,8 @@ TEST_SUITE("native event-driven waits" * doctest::skip(!osal::wait_signal::is_su
         if constexpr (osal::diagnostics_enabled)
         {
             CHECK(failed.in_use == before.in_use);
-            CHECK(failed.attempts == before.attempts + 1U);
-            CHECK(failed.failures == before.failures + 1U);
+            CHECK(failed.attempts == before.attempts);
+            CHECK(failed.failures == before.failures);
         }
         osal::wait_signal signal;
         REQUIRE(signal.valid());

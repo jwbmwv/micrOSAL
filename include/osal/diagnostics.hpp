@@ -10,16 +10,20 @@
 namespace osal
 {
 
-#if defined(OSAL_CFG_DIAGNOSTICS)
-static_assert(OSAL_CFG_DIAGNOSTICS == 0 || OSAL_CFG_DIAGNOSTICS == 1,
-              "OSAL_CFG_DIAGNOSTICS must be 0 (off) or 1 (on); omit it for automatic mode.");
-inline constexpr bool diagnostics_enabled = OSAL_CFG_DIAGNOSTICS != 0;
-#if OSAL_CFG_DIAGNOSTICS == 1
+/// @brief True when diagnostic counters are compiled in.
+/// @details Selected by @c OSAL_CFG_DIAGNOSTICS: undefined or 0 is off, 1 is on
+///          (requires lock-free uint32 atomics) and 2 is automatic (on only when
+///          uint32 atomics are always lock-free).
+#if !defined(OSAL_CFG_DIAGNOSTICS) || OSAL_CFG_DIAGNOSTICS == 0
+inline constexpr bool diagnostics_enabled = false;
+#elif OSAL_CFG_DIAGNOSTICS == 1
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free,
               "Diagnostics require lock-free uint32 atomics; select OSAL_DIAGNOSTICS=AUTO or OFF.");
-#endif
-#else
+inline constexpr bool diagnostics_enabled = true;
+#elif OSAL_CFG_DIAGNOSTICS == 2
 inline constexpr bool diagnostics_enabled = std::atomic<std::uint32_t>::is_always_lock_free;
+#else
+#error "OSAL_CFG_DIAGNOSTICS must be 0 (off), 1 (on) or 2 (automatic); omit it for off."
 #endif
 
 /// Independently sampled gauges and modulo-2^32 operation counters.
@@ -168,9 +172,10 @@ struct diagnostic_resource_storage<false>
 ///          are zeroed. AUTO mode enables counters only for lock-free uint32 atomics.
 using diagnostic_counters = detail::diagnostic_counters_impl<diagnostics_enabled>;
 
-/// @brief Returns the process-wide counters for a diagnostic resource.
+/// @brief Returns process-wide resource lifetime gauges for a diagnostic resource.
 /// @param[in] resource  Resource category; must be a value other than @c count.
 /// @return Mutable counters with static lifetime for the selected category.
+/// @note Built-in OSAL operations do not update this object's per-operation counters.
 [[nodiscard]] inline diagnostic_counters& diagnostics(diagnostic_resource resource) noexcept
 {
     return detail::diagnostic_resource_storage<diagnostics_enabled>::get(static_cast<std::size_t>(resource));

@@ -1,0 +1,14 @@
+type osal::error_code size=4 align=4
+type osal::result size=4 align=4
+type osal::tick_t size=4 align=4
+type osal::mutex size=16 align=8
+type osal::semaphore size=16 align=8
+type osal::queue<std::uint32_t, 8U> size=48 align=8
+type osal::thread size=16 align=8
+type osal::timer size=16 align=8
+type osal::event_flags size=16 align=8
+type osal::memory_pool size=24 align=8
+type osal::notification<4U> size=64 align=8
+type osal::stop_token size=8 align=8
+type osal::stop_source size=56 align=8
+type osal::stop_callback size=40 align=8

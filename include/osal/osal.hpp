@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file osal.hpp
-/// @brief OSAL convenience header — includes all components
-/// @details Including this single header pulls in all OSAL primitives.
+/// @brief OSAL convenience header for core C++ primitives
+/// @details Include the IRQ-mask guard and bus add-on separately.
 ///          Prefer individual headers (mutex.hpp, thread.hpp, …) in
 ///          header-only / embedded contexts to minimise compile-time.
 ///
 /// @par Selecting a backend
-/// Define exactly one of the following before including this header
-/// (or pass via CMake `target_compile_definitions`):
+/// Link MicrOSAL::OSAL to inherit the backend and ABI configuration.
+/// For manual builds, define the same options as the library, including
+/// exactly one of the following:
 /// @code
 ///   OSAL_BACKEND_FREERTOS
 ///   OSAL_BACKEND_ZEPHYR
@@ -30,21 +31,22 @@
 ///
 /// @par Example
 /// @code
-/// #define OSAL_BACKEND_POSIX
 /// #include <osal/osal.hpp>
 ///
 /// int main() {
 ///     osal::mutex m;
 ///     osal::semaphore s{osal::semaphore_type::binary, 0U};
-///     osal::queue<std::uint32_t, 8> q;
+///     if (!m.valid() || !s.valid())
+///         return 1;
 ///
 ///     {
-///         osal::mutex::lock_guard lg{m};
+///         osal::mutex::checked_lock_guard lg{m};
+///         if (!lg.owns_lock())
+///             return 1;
 ///         // critical section
 ///     }
 ///
-///     s.give();
-///     s.take_for(std::chrono::milliseconds{100});
+///     return s.checked_give().ok() && s.try_take() ? 0 : 1;
 /// }
 /// @endcode
 ///

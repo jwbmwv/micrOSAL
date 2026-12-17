@@ -34,7 +34,7 @@ elseif(DIAGNOSTICS STREQUAL "ON")
     set(diagnostics_value 1)
     set(other_diagnostics 0)
 else()
-    set(diagnostics_value AUTO)
+    set(diagnostics_value 2)
     set(other_diagnostics 0)
 endif()
 
@@ -47,9 +47,7 @@ else()
     list(APPEND base_definitions -DOSAL_CFG_TICK_TYPE_U32)
 endif()
 list(APPEND base_definitions "-DOSAL_CFG_NATIVE_TICK_BITS=${NATIVE_TICK_BITS}")
-if(NOT diagnostics_value STREQUAL "AUTO")
-    list(APPEND base_definitions "-DOSAL_CFG_DIAGNOSTICS=${diagnostics_value}")
-endif()
+list(APPEND base_definitions "-DOSAL_CFG_DIAGNOSTICS=${diagnostics_value}")
 
 function(compile_probe label)
     execute_process(
@@ -82,6 +80,12 @@ if(NOT result EQUAL 0)
 endif()
 message(STATUS "Matching ABI configuration linked.")
 
+compile_probe(other-minor -DOSAL_ABI_PROBE_OTHER_MINOR)
+link_probe(other-minor result output "${output_dir}/other-minor.o")
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Same-major consumer failed to link:\n${output}")
+endif()
+
 # Link the matching object first so its guard reference cannot hide the
 # mismatched translation unit's reference.
 function(expect_abi_link_failure label guard_symbol)
@@ -104,8 +108,20 @@ foreach(width IN LISTS native_tick_mismatches)
     expect_abi_link_failure("native-tick-width-${width}" "${core_guard_symbol}" -UOSAL_CFG_NATIVE_TICK_BITS
                             "-DOSAL_CFG_NATIVE_TICK_BITS=${width}")
 endforeach()
+expect_abi_link_failure("other-major" "${core_guard_symbol}" -DOSAL_ABI_PROBE_OTHER_MAJOR)
 expect_abi_link_failure("native-tick-width-undefined" "${core_guard_symbol}" -UOSAL_CFG_NATIVE_TICK_BITS)
 expect_abi_link_failure("diagnostics-mode" "${core_guard_symbol}" -UOSAL_CFG_DIAGNOSTICS
                         "-DOSAL_CFG_DIAGNOSTICS=${other_diagnostics}")
+# Omitting the diagnostics macro selects the same configuration as OFF.
+if(DIAGNOSTICS STREQUAL "OFF")
+    compile_probe(diagnostics-undefined -UOSAL_CFG_DIAGNOSTICS)
+    link_probe(diagnostics-undefined result output "${output_dir}/diagnostics-undefined.o")
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Consumer without OSAL_CFG_DIAGNOSTICS failed to link with OFF:\n${output}")
+    endif()
+    message(STATUS "Undefined diagnostics mode linked as OFF.")
+else()
+    expect_abi_link_failure("diagnostics-undefined" "${core_guard_symbol}" -UOSAL_CFG_DIAGNOSTICS)
+endif()
 expect_abi_link_failure("message-length-type" "${message_guard_symbol}"
                         "-DOSAL_MESSAGE_BUFFER_LENGTH_TYPE=std::uint32_t")

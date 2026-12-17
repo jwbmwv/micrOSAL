@@ -12,36 +12,41 @@ and the linker map for your configuration before setting memory budgets.
 
 ### Usage
 
-#### Analyze a single backend:
+#### Analyze a single backend
+
 ```bash
 ./scripts/memory_footprint.py --backend FREERTOS
 ```
 
-#### Analyze all backends:
+#### Analyze all backends
+
 ```bash
 ./scripts/memory_footprint.py --all-backends
 ```
 
-#### Calculate queue memory usage:
+#### Calculate queue memory usage
+
 ```bash
 # queue<uint32_t, 32>
 ./scripts/memory_footprint.py --queue 4 32
 ```
 
-#### Calculate ring buffer memory usage:
+#### Calculate ring buffer memory usage
+
 ```bash
 # ring_buffer<uint16_t, 64>
 ./scripts/memory_footprint.py --ring 2 64
 ```
 
-#### Use custom pool configuration:
+#### Use custom pool configuration
+
 ```bash
 ./scripts/memory_footprint.py --backend FREERTOS --config my_config.h
 ```
 
 ### Example Output
 
-```
+```text
 ======================================================================
 FREERTOS Backend Memory Footprint (estimated, selected pools only)
 ======================================================================
@@ -77,6 +82,7 @@ Create a header file with custom pool sizes:
 ```
 
 Then analyze:
+
 ```bash
 ./scripts/memory_footprint.py --backend FREERTOS --config my_config.h
 ```
@@ -100,9 +106,9 @@ add_memory_report(TARGET my_app)
 # make memory_reports          # All target reports
 ```
 
-### Example Output
+### Linker Report Example Output
 
-```
+```text
 ===================================================================
 Memory Report for: my_app
 ===================================================================

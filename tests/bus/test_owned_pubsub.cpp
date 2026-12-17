@@ -234,18 +234,17 @@ TEST_CASE("typed multi-topic cycle terminates at active entry")
     CHECK(registry.unregister_topic(other_cycle_id) == osal::route_status::delivered);
 }
 
-TEST_CASE("premium pointer API remains a copying overload")
+TEST_CASE("premium publish copies the message")
 {
     topic               copying;
     osal::subscriber_id id{};
     REQUIRE(copying.subscribe(id));
     int input = 6;
-    REQUIRE(copying.publish_zero_copy(&input));
+    REQUIRE(copying.publish(input));
     input = 7;
     int output{};
     REQUIRE(copying.try_receive(id, output));
     CHECK(output == 6);
-    CHECK_FALSE(copying.publish_zero_copy(nullptr));
 }
 
 TEST_CASE("generic observer snapshot supports reentrant removal")

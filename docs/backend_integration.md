@@ -4,10 +4,8 @@
 
 The Zephyr CI baselines are **v3.7.0 LTS** with SDK **0.16.8** and
 **v4.5.0** with SDK **1.0.1**, on both `native_sim` and
-`nrf52840dk/nrf52840` via Renode. The v4.5.0 entries replace v4.4.0;
-the advisory Twister discovery sweep also follows v4.5.0.
-Zephyr v4.5 requires CMake **3.28+** and Python **3.12+**. This does not
-raise the standalone MicrOSAL CMake minimum or remove the v3.7 LTS lane.
+`nrf52840dk/nrf52840` via Renode. The advisory Twister discovery sweep
+uses v4.5.0. Zephyr v4.5 requires CMake **3.28+** and Python **3.12+**.
 
 Keep the C++20 Kconfig fragment enabled and use
 `k_work_queue_thread_get()` rather than the work queue's deprecated `thread`
@@ -18,7 +16,7 @@ unused-function warnings when that capability is disabled.
 Twister tags must be YAML lists (`tags: [osal, rtos, abstraction]`), not
 space-separated strings; the list form also works with v3.7.
 Use a separate west workspace for each release, with MicrOSAL supplied through
-`EXTRA_ZEPHYR_MODULES`. See [Test Coverage](TestCoverage.md#running-the-zephyr-suite)
+`EXTRA_ZEPHYR_MODULES`. See [Test Coverage](TestCoverage.md)
 for commands and the distinction between local results, configured CI lanes,
 simulation, and hardware validation.
 
@@ -27,10 +25,10 @@ simulation, and hardware validation.
 Follow these steps to integrate a new RTOS or platform.
 
 For an existing reproducible SDK-backed example, see
-[`tests/threadx/CMakeLists.txt`](../tests/threadx/CMakeLists.txt). It pins the
+`tests/threadx/CMakeLists.txt`. It pins the
 ThreadX kernel commit, compiles the actual adapter and C bridge, links the
 upstream Linux/GNU port, and runs focused runtime checks. Reproduction commands
-and evidence limits are in [Test Coverage](TestCoverage.md#running-the-threadx-sdk-suite).
+and evidence limits are in [Test Coverage](TestCoverage.md).
 Keep SDK compilation, simulator execution, hosted-profile emulation, and
 hardware sign-off distinct when reporting backend support.
 
@@ -445,7 +443,7 @@ config MICRO_OSAL_BACKEND_MYNEWRTOS
 | `osal_clock_monotonic_ms()`     | Returns ms since power-on; monotonically increasing; never negative |
 | `osal_clock_system_ms()`        | May return wall-clock time; may wrap on 32-bit systems              |
 | `osal_clock_ticks()`            | Returns current OS tick counter                                      |
-| `osal_clock_tick_period_us()`   | Returns microseconds per tick; used by `clock_utils::ms_to_ticks()` |
+| `osal_clock_tick_period_us()`   | Returns microseconds per tick; used by `clock_utils::ms_to_ticks()`; `0` is treated as 1 ms per tick |
 
 ### Timeout semantics
 
@@ -528,7 +526,7 @@ These restrictions must not be removed merely because a stop/delete function
 returns success. A port needs SDK-backed evidence that callback dispatch and
 rearm are quiescent before reusing storage. The period-change support matrix
 and current native validation limits are in
-[the release contract](RELEASE_CONTRACT.md#native-port-limitations).
+[the release contract](RELEASE_CONTRACT.md).
 
 ### ISR variants
 
@@ -563,15 +561,6 @@ created in a production bare-metal build.
 Hosted tests enable `OSAL_BM_TEST_SELF_TICK` and use separate `ucontext` stacks
 with cooperative scheduling. That path is test evidence only, not a context
 switching implementation for Cortex-M or RISC-V.
-
----
-
-### Thread/stack model — important limitation
-
-The old production implementation used shared-stack `setjmp`/`longjmp`
-contexts that could outlive their stack frames. It is no longer a supported
-thread execution path. A future production port must provide real context
-switching on caller-owned stacks before enabling thread support.
 
 ---
 

@@ -10,8 +10,8 @@ Implemented today:
 - `osal::osal_bus<T, Capacity, BackendTag>`
 - `osal::osal_signal<T, MaxSubscribers, PerSubCapacity, BackendTag>`
 - `osal::osal_signal_premium<T, ...>` with backend-owned observers on mock and
-   Zephyr, portable observer storage elsewhere, copy-based
-   `publish_zero_copy(T*)`, and typed registry routing via `route_to()`
+   Zephyr, portable observer storage elsewhere, and typed registry routing via
+   `route_to()`
 - `osal::zero_copy_signal` for owned producer and subscriber loans
 - delegated `bus_backend_*` tags for all non-Zephyr, non-mock OSAL backends
 - `bus_backend_mock` for hosted premium tests
@@ -51,7 +51,6 @@ implemented backends it behaves as follows:
 - generic and delegated backends store observers in a fixed-size local array
 - mock and Zephyr expose backend-owned observer registration and dispatch
 - `publish()` first fans out to queue subscribers, then invokes registered observers
-- `publish_zero_copy()` currently falls back to `publish(*ptr)`
 - `route_to(registry, dest, msg)` returns the registry dispatch status;
   `route_to(dest, msg)` requires a bound registry and returns whether the destination accepted the message
 

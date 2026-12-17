@@ -425,7 +425,7 @@ TEST_CASE("freertos/semaphore: bounded counts reject overflow")
         CHECK(osal_semaphore_give(&handle) == osal::error_code::overflow);
         for (unsigned i = 0U; i < ceiling; ++i)
             REQUIRE(osal_semaphore_take(&handle, osal::NO_WAIT).ok());
-        CHECK(osal_semaphore_take(&handle, osal::NO_WAIT) == osal::error_code::timeout);
+        CHECK(osal_semaphore_take(&handle, osal::NO_WAIT) == osal::error_code::would_block);
         REQUIRE(osal_semaphore_destroy(&handle).ok());
         CHECK(osal_semaphore_create(&handle, ceiling + 1U, ceiling) == osal::error_code::invalid_argument);
     }

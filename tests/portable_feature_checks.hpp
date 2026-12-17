@@ -2,21 +2,163 @@
 #pragma once
 
 #include <osal/bus/osal_signal_premium.hpp>
+#include <osal/delayable_work.hpp>
 #include <osal/diagnostics.hpp>
+#include <osal/event_flags.hpp>
+#include <osal/memory_pool.hpp>
 #include <osal/mutex.hpp>
+#include <osal/notification.hpp>
 #include <osal/object_wait_set.hpp>
+#include <osal/osal_c.h>
 #include <osal/queue.hpp>
 #include <osal/semaphore.hpp>
 #include <osal/stop_token.hpp>
+#include <osal/stream_buffer.hpp>
 #include <osal/thread.hpp>
+#include <osal/timer.hpp>
 #include <osal/wait_signal.hpp>
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <utility>
 
 namespace osal_test
 {
+
+template<typename Check>
+void verify_queue_and_semaphore_contracts(Check check)
+{
+    using osal::error_code;
+
+    osal::queue<std::uint8_t, 2> queue;
+    check(queue.valid(), "queue initialization");
+    if (!queue.valid())
+    {
+        return;
+    }
+
+    check(queue.empty() && queue.free_slots() == 2U, "queue starts empty with full capacity");
+    check(queue.try_send(0x12U) && queue.try_send(0x34U), "queue accepts items up to capacity");
+    check(queue.full() && !queue.try_send(0x56U), "full queue rejects an additional item");
+    std::uint8_t value{};
+    check(queue.try_receive(value) && value == 0x12U, "queue receives items in FIFO order");
+    check(queue.try_receive(value) && value == 0x34U, "queue preserves the second FIFO item");
+    check(queue.empty() && queue.free_slots() == 2U, "received items restore queue capacity");
+    check(queue.close().ok(), "queue closes cleanly");
+
+    osal::semaphore semaphore{osal::semaphore_type::counting, 0U, 2U};
+    check(semaphore.valid(), "counting semaphore initialization");
+    if (!semaphore.valid())
+    {
+        return;
+    }
+
+    check(semaphore.try_give() && semaphore.try_give(), "semaphore accepts tokens up to its limit");
+    check(semaphore.checked_give() == error_code::overflow, "semaphore reports overflow above its limit");
+    check(semaphore.try_take() && semaphore.try_take(), "semaphore returns each accepted token once");
+    check(semaphore.checked_take(osal::milliseconds{0}) == error_code::would_block,
+          "empty semaphore poll reports would-block");
+    check(semaphore.checked_take(osal::milliseconds{10}) == error_code::timeout, "finite semaphore wait expires");
+    check(semaphore.checked_give().ok() && semaphore.try_take(), "semaphore recovers after timeout");
+    check(semaphore.close().ok(), "semaphore closes cleanly");
+    check(semaphore.checked_give() == error_code::not_initialized, "closed semaphore rejects give");
+
+    osal_queue_handle mailbox{};
+    std::uint32_t     storage{};
+    const auto        created = osal_c_queue_create(&mailbox, &storage, sizeof(storage), 1U);
+    check(created == OSAL_OK, "C single-slot queue initialization");
+    if (created != OSAL_OK)
+    {
+        return;
+    }
+    const auto    ticks = osal::clock_utils::ms_to_ticks(osal::milliseconds{10});
+    std::uint32_t data  = 42U;
+    check(osal_c_queue_send(&mailbox, &data, OSAL_NO_WAIT) == OSAL_OK, "C queue accepts first item");
+    data = 73U;
+    check(osal_c_queue_send(&mailbox, &data, OSAL_NO_WAIT) == OSAL_WOULD_BLOCK, "full C queue poll");
+    check(osal_c_queue_send(&mailbox, &data, ticks) == OSAL_TIMEOUT, "full C queue finite wait");
+    check(osal_c_queue_receive(&mailbox, &data, OSAL_NO_WAIT) == OSAL_OK && data == 42U, "C queue preserves copy");
+    check(osal_c_queue_receive(&mailbox, &data, OSAL_NO_WAIT) == OSAL_WOULD_BLOCK, "empty C queue poll");
+    check(osal_c_queue_receive(&mailbox, &data, ticks) == OSAL_TIMEOUT, "empty C queue finite wait");
+    check(osal_c_queue_destroy(&mailbox) == OSAL_OK, "C queue cleanup");
+}
+
+template<typename Check>
+void verify_notification_contract(Check check)
+{
+    using osal::notification_action;
+    osal::notification<2> note;
+    check(note.valid(), "notification initialization");
+    if (!note.valid())
+    {
+        return;
+    }
+    check(note.notify(3U, notification_action::overwrite, 1U).ok(), "post to second slot");
+    check(note.notify(8U, notification_action::no_overwrite, 1U) == osal::error_code::would_block,
+          "pending slot rejects replacement");
+    check(note.notify(4U, notification_action::set_bits, 1U).ok(), "merge pending bits");
+    std::uint32_t value{};
+    check(note.wait(0U, osal::milliseconds{10}) == osal::error_code::timeout, "other slot remains independent");
+    check(note.wait(1U, osal::milliseconds{0}, &value, 1U, 2U).ok() && value == 6U,
+          "observe between entry and exit clears");
+    check(!note.pending(1U) && note.peek(1U) == 4U, "consume pending state but preserve unmasked bits");
+    check(note.notify(0U, notification_action::increment, 1U).ok() && note.peek(1U) == 5U, "increment retained value");
+}
+
+template<typename Check>
+void verify_pool_recovery(Check check)
+{
+    alignas(std::max_align_t) std::uint8_t storage[64]{};
+    osal::memory_pool                      pool{storage, sizeof(storage), 32U, 2U};
+    check(pool.valid(), "pool initialization");
+    if (!pool.valid())
+    {
+        return;
+    }
+    void* first  = pool.allocate();
+    void* second = pool.allocate();
+    check(first != nullptr && second != nullptr && first != second, "two distinct pool blocks");
+    check(pool.allocate() == nullptr, "exhausted pool rejects allocation");
+    check(pool.deallocate(first).ok(), "release one block");
+    void* reused = pool.allocate();
+    check(reused == first && pool.available() == 0U, "only the released block can be reused");
+    check(pool.deallocate(reused).ok(), "release reused block");
+    check(pool.deallocate(second).ok() && pool.available() == 2U, "all blocks returned after exhaustion");
+}
+
+template<typename Check>
+void verify_timer_lifecycle(Check check)
+{
+    // Keep the callback state alive even if a regression prevents close from fencing it.
+    static std::atomic<unsigned> calls{0U};
+    calls.store(0U, std::memory_order_relaxed);
+    const auto  callback = [](void*) noexcept { calls.fetch_add(1U, std::memory_order_release); };
+    osal::timer timer{callback, nullptr, osal::milliseconds{50}};
+    check(osal::timer::is_supported && timer.initialization_status().ok(), "advertised timer initializes");
+    if (!timer.valid())
+    {
+        return;
+    }
+    check(timer.set_period(osal::milliseconds{10}).ok() && !timer.is_active(), "period change preserves inactivity");
+    if constexpr (osal::timer::can_reclaim_after_start)
+    {
+        check(timer.start().ok(), "arm one-shot timer");
+        const auto deadline = osal::monotonic_deadline::after(osal::milliseconds{1000});
+        while (calls.load(std::memory_order_acquire) == 0U && !deadline.expired())
+        {
+            osal::thread::sleep_for(osal::milliseconds{1});
+        }
+        check(timer.close().ok(), "close after expiry");
+        check(calls.load(std::memory_order_acquire) == 1U, "one-shot callback completed exactly once");
+    }
+    else
+    {
+        check(!osal::delayable_work::is_supported, "transient delayed work requires timer reclamation");
+    }
+    check(timer.close().ok() && !timer.valid(), "timer cleanup is idempotent");
+    check(timer.start() == osal::error_code::not_initialized, "closed timer cannot restart");
+}
 
 template<typename Check>
 void verify_event_and_stream_contracts(Check check)
@@ -107,6 +249,7 @@ void verify_owned_loans(Check check)
     const auto* address   = producer.get();
     const auto  published = topic.publish_zero_copy(std::move(producer));
     check(published.accepted == 2U && published.dropped == 0U, "exact zero-copy fanout");
+    // NOLINTNEXTLINE(bugprone-use-after-move): accepted publication must leave the loan empty.
     check(!producer, "successful publication consumes producer ownership");
 
     topic_type::read_loan first, second;
@@ -254,7 +397,7 @@ inline void wait_worker(void* argument) noexcept
 template<typename Check>
 void verify_task_wakeup(Check check, bool cancel, void* stack, osal::stack_size_t stack_bytes)
 {
-    static_assert(osal::wait_signal::is_supported);
+    check(osal::wait_signal::is_supported, "blocking wake support advertised");
     osal::wait_signal signal;
     osal::stop_source source;
     osal::semaphore   entered{osal::semaphore_type::binary, 0U};
@@ -269,10 +412,13 @@ void verify_task_wakeup(Check check, bool cancel, void* stack, osal::stack_size_
     osal::thread_config config{};
     config.entry = wait_worker;
     config.arg   = &context;
-    osal::thread invalid;
-    check(invalid.create(config) == osal::error_code::invalid_argument, "missing native stack reports an error");
-    check(invalid.initialization_status() == osal::error_code::invalid_argument && !invalid.valid(),
-          "failed creation retains initialization error without ownership");
+    if (stack != nullptr)
+    {
+        osal::thread invalid;
+        check(invalid.create(config) == osal::error_code::invalid_argument, "missing native stack reports an error");
+        check(invalid.initialization_status() == osal::error_code::invalid_argument && !invalid.valid(),
+              "failed creation retains initialization error without ownership");
+    }
     config.stack       = stack;
     config.stack_bytes = stack_bytes;
     osal::thread worker;
@@ -340,7 +486,7 @@ void verify_object_waiting(Check check)
 template<typename Check>
 void verify_policy_and_diagnostics(Check check)
 {
-    static_assert(osal::mutex::supports_protocol(osal::mutex_protocol::priority_inheritance));
+    check(osal::mutex::supports_protocol(osal::mutex_protocol::priority_inheritance), "inheritance support advertised");
     osal::mutex_config config{};
     config.protocol = osal::mutex_protocol::priority_inheritance;
     osal::mutex mutex{config};
@@ -370,6 +516,7 @@ void verify_policy_and_diagnostics(Check check)
     }
     check(queue.send(42).ok(), "first checked queue send succeeds");
     check(!queue.try_send(43), "full queue rejects nonblocking send");
+    check(queue.count() == 1U, "queue count samples backlog for diagnostics");
     const auto statistics = queue.statistics();
     if constexpr (osal::diagnostics_enabled)
     {

@@ -345,19 +345,19 @@ public:
     {
         if (valid_)
         {
-            const result status{error_code::already_exists};
-            diagnostics(diagnostic_resource::thread).attempt(status);
-            return status;
+            return error_code::already_exists;
         }
         const result r         = cfg.entry == nullptr ? result{error_code::invalid_argument}
                                                       : osal_thread_create(&handle_, cfg.entry, cfg.arg, cfg.priority,
                                                                            cfg.affinity, cfg.stack, cfg.stack_bytes, cfg.name);
         initialization_status_ = r;
         valid_                 = r.ok();
-        diagnostics(diagnostic_resource::thread).attempt(r);
         if (valid_)
         {
-            diagnostics(diagnostic_resource::thread).acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::thread).acquire();
+            }
         }
         return r;
     }
@@ -378,11 +378,13 @@ public:
             return error_code::not_initialized;
         }
         const result r = osal_thread_join(&handle_, WAIT_FOREVER);
-        diagnostics(diagnostic_resource::thread).attempt(r);
         if (r.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::thread).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::thread).release();
+            }
         }
         return r;
     }
@@ -407,11 +409,13 @@ public:
         {
             const tick_t ticks = clock_utils::ms_to_ticks(timeout);
             const result r     = osal_thread_join(&handle_, ticks);
-            diagnostics(diagnostic_resource::thread).attempt(r);
             if (r.ok())
             {
                 valid_ = false;
-                diagnostics(diagnostic_resource::thread).release();
+                if constexpr (diagnostics_enabled)
+                {
+                    diagnostics(diagnostic_resource::thread).release();
+                }
             }
             return r;
         }
@@ -463,11 +467,13 @@ public:
             return error_code::not_initialized;
         }
         const result r = osal_thread_detach(&handle_);
-        diagnostics(diagnostic_resource::thread).attempt(r);
         if (r.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::thread).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::thread).release();
+            }
         }
         return r;
     }

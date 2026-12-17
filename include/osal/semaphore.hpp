@@ -1,19 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file semaphore.hpp
 /// @brief OSAL semaphore — binary and counting variants
-/// @details Provides osal::semaphore for both binary (max_count == 1) and
-///          counting (max_count > 1) use-cases.  A single class handles both
-///          modes; the type tag is advisory and controls assertions only.
-///
-///          ISR safety:
-///          - give() and take() have ISR-safe counterparts isr_give() / isr_take()
-///            on backends that support osal::capabilities::has_isr_semaphore.
-///          - On backends without ISR support, isr_give/isr_take call the regular
-///            variants and are NOT actually ISR-safe.
-///
-///          MISRA C++ 2023 notes:
-///          - All operations are noexcept.
-///          - No dynamic allocation; OS handle stored by value.
+/// @details Binary semaphores enforce a maximum of one permit. Counting
+///          semaphores use the configured maximum. Only checked_isr_give()
+///          and isr_give() may run in interrupt context, and only when
+///          osal::active_capabilities::has_isr_semaphore is true.
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
 /// @ingroup osal_semaphore
@@ -97,7 +88,7 @@ enum class semaphore_type : std::uint8_t
 ///          @code
 ///          constexpr osal::semaphore_config cfg{
 ///              osal::semaphore_type::counting, 0, 10};
-///          osal::semaphore s{cfg};  // only handle_ + valid_ in RAM
+///          osal::semaphore s{cfg};
 ///          @endcode
 ///
 /// @note The maximum count is enforced; checked_give() reports overflow.
@@ -109,7 +100,7 @@ struct semaphore_config
 };
 
 /// @brief OSAL semaphore.
-/// @details O(1), noexcept, non-allocating.  The OS handle is stored inline.
+/// @details The handle is stored inline; backend control storage varies by port.
 ///          Copying and moving are disabled.
 class semaphore
 {
@@ -174,11 +165,13 @@ public:
             return ok();
         }
         const result status = osal_semaphore_destroy(&handle_);
-        diagnostics(diagnostic_resource::semaphore).attempt(status);
         if (status.ok())
         {
             valid_ = false;
-            diagnostics(diagnostic_resource::semaphore).release();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::semaphore).release();
+            }
         }
         return status;
     }
@@ -193,7 +186,6 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
         }
         return status;
     }
@@ -208,7 +200,6 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
         }
         return status;
     }
@@ -219,7 +210,8 @@ public:
     /// @param[in] timeout  Negative waits indefinitely; zero polls; positive values bound the wait.
     /// @retval error_code::not_initialized  The semaphore is invalid.
     /// @retval error_code::not_supported    A positive timeout requires timed-semaphore support.
-    /// @return Otherwise the backend acquisition result, including contention/timeout errors.
+    /// @return Otherwise the backend acquisition result. On Linux, POSIX, FreeRTOS and Zephyr
+    ///         an empty poll returns would_block and a finite expiry returns timeout.
     /// @note Thread context only.
     [[nodiscard]] result checked_take(milliseconds timeout = milliseconds{-1}) noexcept
     {
@@ -246,11 +238,9 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::semaphore).attempt(status);
             if (status == error_code::timeout || status == error_code::would_block)
             {
                 operations_.contended();
-                diagnostics(diagnostic_resource::semaphore).contended();
             }
         }
         return status;
@@ -346,11 +336,12 @@ private:
                                      ? result{error_code::invalid_argument}
                                      : osal_semaphore_create(&handle_, initial_count, max_count);
         valid_                 = initialization_status_.ok();
-        auto& counters         = diagnostics(diagnostic_resource::semaphore);
-        counters.attempt(initialization_status_);
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::semaphore).acquire();
+            }
         }
     }
 

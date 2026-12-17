@@ -125,7 +125,7 @@ TEST_CASE("c_api: diagnostics include C-owned resources and preserve invalid-out
     REQUIRE(osal_c_mutex_create(&handle, 0) == OSAL_OK);
     REQUIRE(osal_c_diagnostics_read(OSAL_DIAGNOSTIC_MUTEX, &during) == OSAL_OK);
     CHECK(during.in_use == before.in_use + 1U);
-    CHECK(during.attempts == before.attempts + 1U);
+    CHECK(during.attempts == before.attempts);
     REQUIRE(osal_c_mutex_destroy(&handle) == OSAL_OK);
     REQUIRE(osal_c_diagnostics_read(OSAL_DIAGNOSTIC_MUTEX, &after) == OSAL_OK);
     CHECK(after.in_use == before.in_use);

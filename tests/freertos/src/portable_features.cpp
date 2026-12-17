@@ -16,6 +16,26 @@ void check_feature(bool condition, const char* description)
 }
 }  // namespace
 
+TEST_CASE("FreeRTOS portable features: queue and semaphore contracts")
+{
+    osal_test::verify_queue_and_semaphore_contracts(check_feature);
+}
+
+TEST_CASE("FreeRTOS portable features: notifications")
+{
+    osal_test::verify_notification_contract(check_feature);
+}
+
+TEST_CASE("FreeRTOS portable features: memory pool recovery")
+{
+    osal_test::verify_pool_recovery(check_feature);
+}
+
+TEST_CASE("FreeRTOS portable features: timer lifecycle")
+{
+    osal_test::verify_timer_lifecycle(check_feature);
+}
+
 TEST_CASE("FreeRTOS portable features: event and stream contracts")
 {
     osal_test::verify_event_and_stream_contracts(check_feature);

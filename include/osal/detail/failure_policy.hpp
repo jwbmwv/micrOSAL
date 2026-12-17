@@ -14,7 +14,7 @@
 namespace osal::detail
 {
 
-/// @brief Handles an error discarded by a legacy void API.
+/// @brief Handles an error discarded by an unchecked void API.
 /// @param[in] operation Name of the operation that failed.
 /// @param[in] code      Error returned by the backend.
 /// @details Integrators may provide a strong definition to replace the weak

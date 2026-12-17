@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file osal_signal_backend_mock.hpp
-/// @brief Compatibility header for the legacy micrOSAL bus include path
+/// @brief Forwards to the mock signal backend.
 #pragma once
 
 #include <osal/bus/detail/osal_signal_backend_mock.hpp>

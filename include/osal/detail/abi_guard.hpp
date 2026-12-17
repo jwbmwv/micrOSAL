@@ -26,7 +26,8 @@ inline constexpr std::size_t abi_native_tick_width = OSAL_CFG_NATIVE_TICK_BITS;
 inline constexpr std::size_t abi_native_tick_width = 0U;
 #endif
 
-#if !defined(OSAL_CFG_DIAGNOSTICS)
+// An undefined mode is the same configuration as an explicit 0 (off).
+#if !defined(OSAL_CFG_DIAGNOSTICS) || OSAL_CFG_DIAGNOSTICS == 0
 inline constexpr unsigned abi_diagnostics_mode = 0U;
 #elif OSAL_CFG_DIAGNOSTICS == 1
 inline constexpr unsigned abi_diagnostics_mode = 1U;
@@ -35,7 +36,7 @@ inline constexpr unsigned abi_diagnostics_mode = 2U;
 #endif
 
 template<typename Backend, std::size_t TickWidth, std::size_t NativeTickWidth, unsigned DiagnosticsMode,
-         bool DiagnosticsEnabled, unsigned VersionMajor, unsigned VersionMinor>
+         bool DiagnosticsEnabled, unsigned VersionMajor>
 void abi_guard() noexcept;
 
 #if defined(__has_attribute) && !defined(__arm__) && !defined(__thumb__)
@@ -65,11 +66,11 @@ struct abi_guard_startup_reference
 #if defined(OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE)
 static auto* const abi_guard_reference OSAL_DETAIL_ABI_REFERENCE_ATTRIBUTE =
     &abi_guard<active_backend, abi_tick_width, abi_native_tick_width, abi_diagnostics_mode, diagnostics_enabled,
-               MICRO_OSAL_VERSION_MAJOR, MICRO_OSAL_VERSION_MINOR>;
+               MICRO_OSAL_VERSION_MAJOR>;
 #else
 static const abi_guard_startup_reference<
     &abi_guard<active_backend, abi_tick_width, abi_native_tick_width, abi_diagnostics_mode, diagnostics_enabled,
-               MICRO_OSAL_VERSION_MAJOR, MICRO_OSAL_VERSION_MINOR>>
+               MICRO_OSAL_VERSION_MAJOR>>
     abi_guard_reference{};
 #endif
 

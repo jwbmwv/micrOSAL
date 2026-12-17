@@ -1,7 +1,7 @@
 # Bus + Signal Backend Reference
 
-Public bus headers are canonical under `include/osal/bus/`. The legacy
-`include/microsal/bus/` path remains as a compatibility wrapper.
+Public bus headers live under `include/osal/bus/`. Headers under
+`include/microsal/bus/` forward to the same definitions.
 
 ## Runtime Status Summary
 

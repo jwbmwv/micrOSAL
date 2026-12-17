@@ -101,6 +101,7 @@ jobs:
             -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DOSAL_BACKEND=${{ matrix.backend }} \
+            -DOSAL_DIAGNOSTICS=ON \
             -DOSAL_BUILD_TESTS=ON
 
       - name: Build
@@ -109,6 +110,27 @@ jobs:
       - name: Test
         if: matrix.run_tests
         run: ctest --test-dir build --output-on-failure --timeout 60
+
+  stress-test:
+    name: "Linux resource stress"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: |
+          cmake -B build-stress \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOSAL_BACKEND=LINUX \
+            -DOSAL_BUILD_TESTS=ON \
+            -DOSAL_BUILD_STRESS_TESTS=ON
+
+      - name: Build stress test
+        run: cmake --build build-stress --parallel --target test_resource_stress
+
+      - name: Run stress test
+        run: ctest --test-dir build-stress --output-on-failure -L stress --timeout 60
 
   cxx23-test:
     name: "Build & Test (C++23 expected APIs)"
@@ -133,7 +155,7 @@ jobs:
         run: ctest --test-dir build-cxx23 --output-on-failure --timeout 120
 
   diagnostics-off-test:
-    name: "Build & Test (diagnostics disabled)"
+    name: "Build & Test (default diagnostics off)"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -142,7 +164,6 @@ jobs:
           cmake -B build-diagnostics-off \
             -DCMAKE_BUILD_TYPE=Debug \
             -DOSAL_BACKEND=LINUX \
-            -DOSAL_DIAGNOSTICS=OFF \
             -DOSAL_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build-diagnostics-off -j $(nproc)

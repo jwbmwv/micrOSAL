@@ -77,15 +77,6 @@ static void exercise_premium_api()
     REQUIRE(topic.try_receive(id, val));
     CHECK(val == 77U);
 
-    // publish_zero_copy
-    std::uint32_t msg = 99U;
-    REQUIRE(topic.publish_zero_copy(&msg));
-    REQUIRE(topic.try_receive(id, val));
-    CHECK(val == 99U);
-
-    // publish_zero_copy nullptr guard
-    CHECK_FALSE(topic.publish_zero_copy(nullptr));
-
     // route_to stub
     CHECK_FALSE(topic.route_to(osal::invalid_signal_id, 1U));
 

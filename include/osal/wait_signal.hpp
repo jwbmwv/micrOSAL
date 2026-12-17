@@ -32,12 +32,13 @@ public:
     {
         if constexpr (is_supported)
         {
-            status_        = osal_semaphore_create(&handle_, 0U, 1U);
-            auto& counters = diagnostics(diagnostic_resource::semaphore);
-            counters.attempt(status_);
+            status_ = osal_semaphore_create(&handle_, 0U, 1U);
             if (status_.ok())
             {
-                counters.acquire();
+                if constexpr (diagnostics_enabled)
+                {
+                    diagnostics(diagnostic_resource::semaphore).acquire();
+                }
             }
         }
         else
@@ -53,11 +54,12 @@ public:
         if (status_.ok())
         {
             const result destroyed = osal_semaphore_destroy(&handle_);
-            auto&        counters  = diagnostics(diagnostic_resource::semaphore);
-            counters.attempt(destroyed);
             if (destroyed.ok())
             {
-                counters.release();
+                if constexpr (diagnostics_enabled)
+                {
+                    diagnostics(diagnostic_resource::semaphore).release();
+                }
             }
         }
     }

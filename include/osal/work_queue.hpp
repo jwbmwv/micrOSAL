@@ -214,13 +214,10 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::work_queue).attempt(status);
             if (status == error_code::overflow || status == error_code::would_block)
             {
                 operations_.dropped();
                 operations_.contended();
-                diagnostics(diagnostic_resource::work_queue).dropped();
-                diagnostics(diagnostic_resource::work_queue).contended();
             }
             (void)pending();
         }
@@ -261,11 +258,9 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::work_queue).attempt(status);
             if (status == error_code::timeout || status == error_code::overflow || status == error_code::would_block)
             {
                 operations_.contended();
-                diagnostics(diagnostic_resource::work_queue).contended();
             }
             (void)pending();
         }
@@ -285,7 +280,6 @@ public:
         if constexpr (diagnostics_enabled)
         {
             operations_.attempt(status);
-            diagnostics(diagnostic_resource::work_queue).attempt(status);
             (void)pending();
         }
         return status;
@@ -304,12 +298,14 @@ public:
             return ok();
         }
         const result status = osal_work_queue_destroy(&handle_);
-        diagnostics(diagnostic_resource::work_queue).attempt(status);
         if (status.ok())
         {
             valid_ = false;
-            operations_.set_backlog(0);
-            diagnostics(diagnostic_resource::work_queue).release();
+            if constexpr (diagnostics_enabled)
+            {
+                operations_.set_backlog(0);
+                diagnostics(diagnostic_resource::work_queue).release();
+            }
         }
         return status;
     }
@@ -351,12 +347,16 @@ private:
     {
         initialization_status_ = osal_work_queue_create(&handle_, stack, stack_bytes, depth, name);
         valid_                 = initialization_status_.ok();
-        operations_.set_capacity(static_cast<std::uint32_t>(depth));
-        auto& counters = diagnostics(diagnostic_resource::work_queue);
-        counters.attempt(initialization_status_);
+        if constexpr (diagnostics_enabled)
+        {
+            operations_.set_capacity(static_cast<std::uint32_t>(depth));
+        }
         if (valid_)
         {
-            counters.acquire();
+            if constexpr (diagnostics_enabled)
+            {
+                diagnostics(diagnostic_resource::work_queue).acquire();
+            }
         }
     }
 

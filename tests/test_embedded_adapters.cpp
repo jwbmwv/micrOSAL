@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file test_embedded_adapters.cpp
-/// @brief Value-copy, capacity, peek, and persistent-flag adapter regressions.
+/// @brief Shared portable contracts and embedded adapter regressions.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include <osal/osal.hpp>
@@ -9,11 +9,59 @@
 #include <atomic>
 #include <cstdint>
 
+namespace
+{
+void check_feature(bool condition, const char* description)
+{
+    CHECK_MESSAGE(condition, doctest::String{description});
+}
+}  // namespace
+
 TEST_CASE("portable event and stream contracts")
 {
-    osal_test::verify_event_and_stream_contracts([](bool condition, const char* description)
-                                                 { CHECK_MESSAGE(condition, description); });
+    osal_test::verify_event_and_stream_contracts(check_feature);
 }
+
+#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
+TEST_CASE("portable queue and semaphore contracts")
+{
+    osal_test::verify_queue_and_semaphore_contracts(check_feature);
+}
+
+TEST_CASE("portable notifications")
+{
+    osal_test::verify_notification_contract(check_feature);
+}
+
+TEST_CASE("portable memory pool recovery")
+{
+    osal_test::verify_pool_recovery(check_feature);
+}
+
+TEST_CASE("portable timer lifecycle")
+{
+    osal_test::verify_timer_lifecycle(check_feature);
+}
+
+TEST_CASE("portable routing and ownership")
+{
+    osal_test::verify_owned_loans(check_feature);
+    osal_test::verify_typed_routing(check_feature);
+}
+
+TEST_CASE("portable cancellation and waiting")
+{
+    osal_test::verify_checked_cancellation(check_feature);
+    osal_test::verify_task_wakeup(check_feature, false, nullptr, 0U);
+    osal_test::verify_task_wakeup(check_feature, true, nullptr, 0U);
+    osal_test::verify_object_waiting(check_feature);
+}
+
+TEST_CASE("portable mutex policy and diagnostics")
+{
+    osal_test::verify_policy_and_diagnostics(check_feature);
+}
+#endif
 
 namespace
 {

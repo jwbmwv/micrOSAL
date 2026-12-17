@@ -72,9 +72,8 @@ int main()
     // Publish a sensor reading.
     (void)sensor_topic.publish(9876U);
 
-    // Zero-copy publish still uses the portable copy fallback.
-    std::uint32_t msg = 1111U;
-    (void)sensor_topic.publish_zero_copy(&msg);
+    // Publish the sensor reading to queue subscribers and observers.
+    (void)sensor_topic.publish(1111U);
 
     // Drain queue subscriber.
     std::uint32_t val{0U};

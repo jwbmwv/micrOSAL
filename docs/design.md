@@ -8,11 +8,11 @@ seventeen backends:
 
 | Backend | Target | File |
 | --- | --- | --- |
-| `FREERTOS` | FreeRTOS ≥ 10.0 (all chip families) | `src/freertos/freertos_backend.cpp` |
-| `ZEPHYR` | Zephyr RTOS ≥ 3.0 (CI targets 3.7 LTS and 4.5) | `src/zephyr/zephyr_backend.cpp` |
-| `THREADX` | Azure RTOS ThreadX | `src/threadx/threadx_backend.cpp` |
+| `FREERTOS` | FreeRTOS | `src/freertos/freertos_backend.cpp` |
+| `ZEPHYR` | Zephyr RTOS | `src/zephyr/zephyr_backend.cpp` |
+| `THREADX` | Eclipse ThreadX | `src/threadx/threadx_backend.cpp` |
 | `PX5` | PX5 RTOS (ThreadX superset) | `src/px5/px5_backend.cpp` |
-| `POSIX` | Any POSIX:2008 system | `src/posix/posix_backend.cpp` |
+| `POSIX` | POSIX threads and synchronization | `src/posix/posix_backend.cpp` |
 | `LINUX` | Linux ≥ 4.11 (extends POSIX) | `src/linux/linux_backend.cpp` |
 | `BAREMETAL` | No OS — single-context primitives; hosted test-only cooperative threads | `src/bare_metal/bare_metal_backend.cpp` |
 | `VXWORKS` | VxWorks 7 (Wind River) | `src/vxworks/vxworks_backend.cpp` |
@@ -48,10 +48,11 @@ Its backend maturity and feature limits are tracked separately in
     POSIX-family backends (POSIX, Linux, NuttX, QNX, RTEMS, INTEGRITY)
     allocate small control objects with `new` / pthread APIs because the OS
     itself manages process memory.  An optional
-    `OSAL_FREERTOS_DYNAMIC_ALLOC` macro restores dynamic allocation for
+    `OSAL_FREERTOS_DYNAMIC_ALLOC` macro enables dynamic allocation for
     FreeRTOS if needed.
 
-4. **`noexcept` everywhere** — no exceptions are thrown or propagated.
+4. **No exceptions for error reporting** — callbacks passed to status
+   combinators determine whether those calls are `noexcept`.
 
 5. **Error reporting via `osal::result`** — a small struct wrapping
    `osal::error_code`.  Callers are expected to check the result.
@@ -60,38 +61,30 @@ Its backend maturity and feature limits are tracked separately in
 
 ## Config / Data Split (FLASH Placement)
 
-On embedded targets, read-only data placed in the `.rodata` section lives in
-FLASH and consumes zero RAM.  MicrOSAL exploits this by separating each
-primitive's immutable **creation parameters** from its mutable **runtime
-state**:
-
-| Component | Lifetime | Section | Location |
-| --- | --- | --- | --- |
-| `*_config` | Entire program | `.rodata` | FLASH |
-| OS handle + `valid_` | Runtime | `.data`/`.bss` | RAM |
+MicrOSAL separates immutable creation parameters from mutable runtime state.
+Static, constant-initialized descriptors can reside in FLASH when the linker
+maps `.rodata` there. Handles, status, diagnostics and backend control objects
+require writable storage. Check the target linker map for actual placement.
 
 ### Config structs
 
-Every primitive that takes creation-time parameters has a corresponding
-`*_config` aggregate struct:
+Examples of creation descriptors:
 
 | Config struct | Primitive | Key fields |
 | --- | --- | --- |
-| `mutex_config` | `mutex` | `type` |
+| `mutex_config` | `mutex` | `type`, `protocol`, `robustness`, `priority_ceiling` |
 | `semaphore_config` | `semaphore` | `type`, `initial_count`, `max_count` |
 | `timer_config` | `timer` | `callback`, `arg`, `period`, `mode`, `name` |
 | `thread_config` | `thread` | `entry`, `arg`, `priority`, `affinity`, `stack`, `stack_bytes`, `name` |
 | `work_queue_config` | `work_queue` | `stack`, `stack_bytes`, `depth`, `name` |
 | `memory_pool_config` | `memory_pool` | `buffer`, `buf_bytes`, `block_size`, `block_count`, `name` |
 
-All config structs use **aggregate initialisation** with default member
-initialisers — they are `constexpr`-constructible (or at least
-`const`-qualified) and the linker places them in `.rodata`:
+Use a `constexpr` descriptor when the creation parameters are known at
+compile time:
 
 ```cpp
-// Lives in FLASH — zero RAM cost for the config itself.
-constexpr osal::mutex_config mtx_cfg{osal::mutex_type::recursive};
-osal::mutex m{mtx_cfg};  // only handle_ + valid_ in RAM (≤ 12 bytes typ.)
+static constexpr osal::mutex_config mtx_cfg{osal::mutex_type::recursive};
+osal::mutex m{mtx_cfg};
 ```
 
 ### Memory Analysis Tools
@@ -106,13 +99,13 @@ micrOSAL provides tools to calculate memory footprint during development:
   supplied by the integrator, including its SDK, startup code, and application.
 
 Example usage:
+
 ```bash
 # Analyze FreeRTOS backend pools
 ./scripts/memory_footprint.py --backend FREERTOS
 
 # Calculate queue<uint32_t, 32> memory
 ./scripts/memory_footprint.py --queue 4 32
-
 ```
 
 Treat calculator output as an estimate, not a “zero overhead” or firmware-size
@@ -123,15 +116,15 @@ that image includes the test application and Zephyr kernel and is not an
 OSAL-only size delta. See [`scripts/README.md`](../scripts/README.md) for
 measurement details.
 
-### Backward compatibility
+### Constructor options
 
-Original positional constructors remain alongside the new config-taking
-overloads.  Existing code compiles unmodified:
+Primitives with configurable behavior support both concise and configuration-
+based construction:
 
 ```cpp
-osal::mutex m;                                   // existing — still works
-osal::mutex m2{osal::mutex_type::recursive};     // existing — still works
-osal::mutex m3{mtx_cfg};                         // new — config-based
+osal::mutex default_mutex;
+osal::mutex recursive_mutex{osal::mutex_type::recursive};
+osal::mutex configured_mutex{mtx_cfg};
 ```
 
 ### C interface
@@ -140,31 +133,17 @@ The C API mirrors the pattern with `osal_*_config` structs and
 `osal_c_*_create_with_cfg()` functions (C cannot overload):
 
 ```c
-const osal_mutex_config cfg = {.recursive = 0};
-osal_mutex_handle mtx;
-osal_c_mutex_create_with_cfg(&mtx, &cfg);
+static const osal_mutex_config cfg = {.recursive = 0};
+osal_mutex_handle mtx = {0};
+osal_result_t status = osal_c_mutex_create_with_cfg(&mtx, &cfg);
 ```
-
-### Dead field removal
-
-Where a creation parameter was previously stored as a class member but
-never read after construction, it was removed to save RAM:
-
-| Primitive | Removed field | Saving | Reason |
-| --- | --- | --- | --- |
-| `mutex` | `type_` | 1 byte + pad | Only used to select native vs recursive at init |
-| `semaphore` | `type_` | 1 byte + pad | Same — only used to clamp `max_count` at init |
-
-`memory_pool::block_size_` is retained because it has a public runtime
-getter (`block_size()`).
 
 ### Embedded linker verification
 
-To confirm FLASH placement, inspect the linker map or use `objdump`:
+If the compiler emits the descriptor as a separate symbol, check its section:
 
 ```sh
 arm-none-eabi-objdump -t firmware.elf | grep mtx_cfg
-# Should show .rodata section
 ```
 
 ---
@@ -173,10 +152,12 @@ arm-none-eabi-objdump -t firmware.elf | grep mtx_cfg
 
 ### Single backend macro
 
-Exactly one `OSAL_BACKEND_*` macro is defined per translation unit:
+Exactly one `OSAL_BACKEND_*` macro must be defined consistently across the
+library and its consumers. In CMake, inherit it and the ABI options from the
+library rather than defining them independently:
 
 ```cmake
-target_compile_definitions(myapp PRIVATE OSAL_BACKEND_LINUX)
+target_link_libraries(myapp PRIVATE MicrOSAL::OSAL)
 ```
 
 `include/osal/backends.hpp` reads this macro and produces:
@@ -187,19 +168,17 @@ using active_capabilities = capabilities<active_backend>;
 using active_traits       = backend_traits<active_backend>;
 ```
 
-All primitive classes (`osal::mutex`, `osal::semaphore`, etc.) store an
-`active_traits::*_handle_t` which carries a platform-native pointer.
+Backend-backed primitives such as `osal::mutex` and `osal::semaphore` store
+an opaque handle from `active_traits`.
 
 ### C-linkage bridge
 
-Every `.hpp` primitive header declares a set of `extern "C"` functions that
-form the actual ABI:
+Backend-backed primitives use internal `extern "C"` entry points, for example:
 
 ```cpp
 extern "C" {
-    osal::result  osal_mutex_create (osal::active_traits::mutex_handle_t*, bool);
-    osal::result  osal_mutex_lock   (osal::active_traits::mutex_handle_t*, osal::tick_t);
-    // ...
+    osal::result osal_mutex_create(osal::active_traits::mutex_handle_t*, bool) noexcept;
+    osal::result osal_mutex_lock(osal::active_traits::mutex_handle_t*, osal::tick_t) noexcept;
 }
 ```
 
@@ -208,17 +187,10 @@ extern "C" {
 > (`include/osal/osal_c.h`) and bridge (`src/common/osal_c.cpp`) provide
 > C11-compatible wrappers.  See [docs/c_api.md](c_api.md) for details.
 
-The corresponding backend `.cpp` provides the definitions.  The C++ wrapper
-in the header inlines straight into the call:
-
-```cpp
-inline osal::result mutex::lock() noexcept {
-    return osal_mutex_lock(&handle_, osal::WAIT_FOREVER);
-}
-```
-
-This ensures the per-platform code is isolated in one `.cpp` per backend,
-while the C++ API is header-only.
+The selected backend supplies the definitions. For example, `mutex::checked_lock()`
+checks initialization, selects the polling or blocking call and returns the
+acquisition status. Higher-level helpers can
+compose these wrappers without introducing new backend entry points.
 
 ---
 
@@ -255,7 +227,7 @@ This abbreviated view omits comparison and chaining methods. The C++20
 `result`-returning callbacks. `transform` is a status-chaining synonym, not a
 value-mapping operation. Standard value/error chaining is available through
 `to_expected()` with a supporting standard library; see the
-[optional C++ feature contracts](RELEASE_CONTRACT.md#optional-c-features).
+[optional C++ feature contracts](RELEASE_CONTRACT.md).
 
 ### `clock_utils`
 
@@ -279,7 +251,10 @@ limits that gate advanced features at compile time:
 
 ```cpp
 if constexpr (osal::active_capabilities::has_timed_mutex) {
-    result r = m.try_lock_for(osal::milliseconds{50});
+    osal::mutex::checked_lock_guard guard{m, osal::milliseconds{50}};
+    if (guard.owns_lock()) {
+        // Critical section for a non-robust mutex.
+    }
 }
 ```
 
@@ -291,7 +266,7 @@ policy, is generated from the capability definitions:
 ### Compile-time support helpers
 
 Capability flags remain the primary way to branch portable code with
-`if constexpr`, but native-only or optional wrappers now also expose explicit
+`if constexpr`, but native-only or optional wrappers also expose explicit
 support helpers:
 
 - `osal::spinlock::is_supported` / `require_support()`
@@ -308,7 +283,7 @@ support helpers:
 Use these when a code path must fail the build on unsupported backends instead
 of falling back to the runtime `error_code::not_supported` path.
 
-`osal::thread` also now exposes capability-gated execution-context queries for
+`osal::thread` also exposes capability-gated execution-context queries for
 thread identity and scheduling state: `id()`, `get_priority()`,
 `get_affinity()`, `current_id()`, `current_priority()`,
 `current_affinity()`, `current_cpu()`, and the matching
@@ -318,7 +293,7 @@ identity queries.
 
 Two practical rules follow from the current architecture:
 
-- `osal::barrier` is now a portable feature because MicrOSAL supplies a shared
+- `osal::barrier` is a portable feature because MicrOSAL supplies a shared
     emulation where the kernel lacks a native barrier.
 - `osal::wait_set` and `osal::spinlock` remain native-only APIs; prefer
     `osal::object_wait_set` and `osal::mutex` when portability matters.
@@ -604,6 +579,17 @@ if constexpr (osal::active_capabilities::has_native_rwlock) {
 
 `osal::event_flags` provides a shared bitmask synchronisation primitive.
 Threads set, clear, or wait on individual bits within a 32-bit word.
+Flags represent levels, not counts. A successful wait reports the requested
+bits that matched before clearing. A failed wait writes zero to a supplied
+output. An empty mask is invalid. Zephyr 4.3+ consumes matches under the
+kernel lock; earlier kernels wait then clear, so a concurrent repost of the
+same bit can coalesce. Use a queue when every occurrence matters.
+
+Use `osal::EVENT_BITS_MASK` for all usable bits. With FreeRTOS native ticks
+of 16/32/64 bits, the low 8/24/32 event bits are available. Reserved masks
+return `invalid_argument`. A successful FreeRTOS ISR set queues an update
+for the timer task. A full command queue returns `out_of_resources`; keep
+the group alive until deferred updates complete.
 
 ### Event Flags API Surface
 
@@ -682,7 +668,10 @@ the byte sequence unchanged, even on timeout or from an ISR.
 Unlike `osal::queue<T,N>` (item-oriented, typed), a stream buffer treats the
 ring as a raw byte sequence — multiple bytes may be written or read per call,
 and a **trigger level** controls how many bytes must accumulate before a
-blocking `receive()` unblocks.
+`receive()` can return data. When the trigger exceeds one, limit blocking
+writes to `N - TriggerLevel + 1` bytes so a writer can make progress while
+the reader waits for the threshold. C callers supply `capacity + 1` writable
+bytes for the stream lifetime.
 
 ### Stream Buffer API Surface
 
@@ -718,6 +707,11 @@ The emulated implementation uses two binary semaphores — `data_sem` (signalled
 when bytes become available) and `space_sem` (signalled when space is freed) —
 and updates the ring's `head_` pointer atomically in a single release-store
 after the complete write, preventing partial-frame visibility by the consumer.
+FreeRTOS streams also consume one bounded control slot in both allocation
+modes (`OSAL_FREERTOS_MAX_STREAM_BUFFERS`, default 8, unless overridden by
+`OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE`). Budget the two semaphores against
+`OSAL_FREERTOS_MAX_SEMAPHORES` in static mode. ISR access requires
+`has_isr_stream_buffer`, including lock-free indices.
 
 Compile-time detection:
 
@@ -821,19 +815,15 @@ mb.receive(&rx, sizeof(rx));     // blocks until a message arrives
 
 ## `ms_to_ticks` Design (Implementation Note)
 
-An earlier design placed `static tick_t ms_to_ticks()` as a private member
-of each primitive class and required a per-class per-backend `.cpp` definition
-to avoid ODR issues with the template `queue<T,N>`.
+`clock.hpp` defines `clock_utils::ms_to_ticks()` as a static member function
+in the class body, so it is implicitly `inline`. Primitive headers include
+`clock.hpp` and call it directly, so header templates such as `queue<T,N>`
+need no per-primitive or per-backend conversion definitions.
 
-The current design resolves this cleanly:
-
-1. `clock.hpp` defines `clock_utils::ms_to_ticks()` as an `inline` function.
-2. `backends.hpp` `#include`s `clock.hpp` so it is visible in all primitive headers.
-3. All primitive headers call `clock_utils::ms_to_ticks(ms)` directly.
-4. No per-primitive `.cpp` needed for tick conversion.
-
-The only runtime dependency is `osal_clock_tick_period_us()`, which is
-provided by each backend's `.cpp`.
+Conversion rounds up and saturates below `WAIT_FOREVER`; non-positive
+durations become `NO_WAIT`. Backends with a fixed one-millisecond tick use
+the millisecond count directly. Other backends query
+`osal_clock_tick_period_us()`, which each backend's `.cpp` provides.
 
 ### Deadline Helper
 
@@ -905,7 +895,7 @@ arrived.  One thread — the _serial thread_ — receives `error_code::barrier_s
 from `wait()` to indicate it is responsible for any once-per-cycle
 post-barrier work; all others receive `result::ok()`.
 
-MicrOSAL now treats barriers as a portable feature.  POSIX-family backends use
+MicrOSAL treats barriers as a portable feature.  POSIX-family backends use
 native `pthread_barrier_t`, while the remaining backends use a shared
 generation-counter emulation built from `osal::mutex` and `osal::condvar`.
 `has_barrier` therefore reflects portable availability, not just kernel-native
@@ -1099,8 +1089,8 @@ destroying the source. Stop requests, token callback registration/destruction
 and cancellable waits are **thread-context only**, not ISR-safe.
 
 The checked `request_stop(first_request)` overload returns a `result` and reports
-the first request separately through its output argument; the compatibility
-boolean overload returns false on error, which is distinguishable from a repeat
+the first request separately through its output argument; the boolean
+overload returns false on error, which is distinguishable from a repeat
 request via `status()`. Tokens expose the same source `status()`, and callback
 registration preserves initialization/locking failures. Primitive faults are
 sticky for new requests/registrations, but unregister may retry cleanup.
@@ -1119,8 +1109,7 @@ need no unregister operation once their constructor returns.
 
 ## Event-Driven Portable Object Waiting
 
-The legacy `object_wait_set::wait(ids, count, timeout)` overloads retain their
-polling semantics. The opt-in overload
+`object_wait_set::wait(ids, count, timeout)` polls for readiness. The overload
 `wait(signal, ids, count, timeout, token)` uses a caller-owned `osal::wait_signal`
 and a genuinely blocking native binary semaphore; it never creates a polling
 worker and never sleeps periodically to check readiness. Pointer/capacity and
@@ -1136,9 +1125,9 @@ can leave an indefinite waiter blocked even when an object is ready.
 The signal, objects, wait set and callback state must outlive every operation;
 do not mutate wait-set registrations concurrently with waiting.
 Before destroying a signal, quiesce all waiting consumers and notifying producers.
-Its raw native semaphore participates in the global semaphore diagnostics:
-creation attempts are recorded, successful creation acquires one live resource,
-and only successful native destruction releases it. Destruction is best-effort;
+Its raw native semaphore participates in the global semaphore lifetime gauges:
+successful creation acquires one live resource, and only successful native
+destruction releases it. Destruction is best-effort;
 a destroy failure leaves the diagnostic live count outstanding. Notification,
 including ISR notification, does not update these ownership counters.
 
@@ -1179,9 +1168,9 @@ state as the readiness source. Even generation wrap retains the semaphore wake.
 Finite waits use one absolute monotonic deadline, with remaining duration passed
 to the semaphore; unrelated notifications cannot restart the timeout. Negative
 durations mean forever, zero means a readiness check only. Readiness results and
-output truncation (including zero-capacity output success) match the legacy
-overloads. No observed queue/buffer data is consumed; existing opt-in
-clear-on-exit rules remain unchanged.
+output truncation (including zero-capacity output success) match the polling
+overloads. No observed queue/buffer data is consumed. Clear-on-exit probes
+can consume matched state even when their identifiers do not fit.
 
 `wait_signal::is_supported` and `require_support()` require a native blocking
 semaphore as well as timed semaphore backend support. The bare-metal backend is
