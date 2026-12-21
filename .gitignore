@@ -59,6 +59,7 @@ docs/html/
 docs/doxygen/html/
 docs/doxygen/latex/
 docs/doxygen/xml/
+docs/doxygen/doxygen-warnings.log
 docs/latex/
 docs/xml/
 Doxyfile.bak

@@ -159,6 +159,22 @@ that delayed work is supported.
 
 ## Building
 
+### Shared hosted workflow
+
+With CMake 3.25+ and Ninja, use the same contributor commands as microLA and
+microHAL:
+
+```bash
+cmake --preset host-debug
+cmake --build --preset host-debug --parallel 2
+ctest --preset host-debug
+```
+
+Use `host-release` for an optimized build. These presets enable hosted Linux
+tests and examples in `build/<preset>`; existing backend-specific and manual
+flows remain available. See [CONTRIBUTING.md](CONTRIBUTING.md) for formatting,
+static analysis, and the [documentation index](docs/README.md) for all guides.
+
 ### Standalone CMake (Linux, POSIX, FreeRTOS, …)
 
 ```bash
@@ -395,7 +411,7 @@ for evidence required before publication.
 API documentation can be generated with Doxygen:
 
 ```bash
-doxygen Doxyfile
+bash scripts/generate_docs.sh
 # output → docs/doxygen/html/index.html
 ```
 

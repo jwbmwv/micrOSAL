@@ -6,20 +6,28 @@ on:
     paths:
       - 'Doxyfile'
       - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'Agents.md'
       - 'include/**'
       - 'docs/**'
+      - 'scripts/README.md'
+      - 'scripts/generate_docs.sh'
       - '.github/workflows/documentation.yml'
   pull_request:
     paths:
       - 'Doxyfile'
       - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'Agents.md'
       - 'include/**'
       - 'docs/**'
+      - 'scripts/README.md'
+      - 'scripts/generate_docs.sh'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:
 
 concurrency:
-  group: documentation-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,16 +38,13 @@ jobs:
     name: Generate Doxygen documentation
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Install Doxygen and Graphviz
         run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
 
       - name: Generate documentation
-        run: |
-          rm -rf docs/doxygen/html docs/doxygen/latex docs/doxygen/xml
-          doxygen Doxyfile 2> doxygen-warnings.log
-          test -f docs/doxygen/html/index.html
+        run: bash scripts/generate_docs.sh
 
       - name: Upload documentation artifact
         if: always()
@@ -48,6 +53,6 @@ jobs:
           name: microsal-doxygen-docs
           path: |
             docs/doxygen/html
-            doxygen-warnings.log
+            docs/doxygen/doxygen-warnings.log
           if-no-files-found: warn
           retention-days: 30

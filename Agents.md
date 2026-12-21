@@ -84,10 +84,13 @@ cmake -B build -DOSAL_BACKEND=LINUX -DOSAL_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE
 Primary local regression slice:
 
 ```bash
-cmake -B build -DOSAL_BACKEND=LINUX -DOSAL_BUILD_TESTS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake --preset host-debug
+cmake --build --preset host-debug --parallel 2
+ctest --preset host-debug
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the shared hosted contributor workflow.
+Existing manual builds and backend-specific validation remain supported.
 
 Additional validation is backend-dependent (FreeRTOS, Zephyr, NuttX, etc.).
 Simulation and hosted CI runs are regression evidence, not hardware sign-off.
