@@ -29,6 +29,8 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/tick_extender.hpp"
+
 #include <cmsis_os.h>  ///< CMSIS-RTOS v1 header
 #include <atomic>
 #include <cassert>
@@ -252,6 +254,10 @@ void cmsis1_timer_callback(void const* arg) noexcept
     }
 }
 
+// osKernelSysTick() is 32 bits and may count at the CPU clock (RTX), wrapping after 26.8 s at 160 MHz; see
+// tick_extender.hpp for the once-per-half-wrap read requirement.
+osal::detail::tick_extender<std::uint32_t> cmsis_clock;
+
 }  // namespace
 
 extern "C"
@@ -262,7 +268,8 @@ extern "C"
 
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        return static_cast<std::int64_t>(osKernelSysTick()) * 1000LL / osKernelSysTickFrequency;
+        const std::uint64_t ticks = cmsis_clock.now([] { return static_cast<std::uint32_t>(osKernelSysTick()); });
+        return osal::detail::ticks_to_ms(ticks, osKernelSysTickFrequency);
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -554,10 +561,16 @@ extern "C"
     osal::result osal_queue_create(osal::active_traits::queue_handle_t* handle, void* /*buffer*/, std::size_t item_size,
                                    std::size_t capacity) noexcept
     {
-        if (handle == nullptr || item_size == 0U || capacity == 0U || capacity > 0xffffffffULL)
+        if (handle == nullptr || item_size == 0U || capacity == 0U)
         {
             return osal::error_code::invalid_argument;
         }
+#if SIZE_MAX > UINT32_MAX
+        if (capacity > UINT32_MAX)
+        {
+            return osal::error_code::invalid_argument;
+        }
+#endif
         if (item_size > sizeof(std::uint32_t))
         {
             return osal::error_code::not_supported;

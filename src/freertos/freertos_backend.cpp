@@ -38,6 +38,8 @@
 #include "stream_buffer.h"
 #include "message_buffer.h"
 
+#include "../common/priority_mapping.hpp"
+
 #include <cassert>
 #include <atomic>
 #include <cstring>
@@ -106,10 +108,9 @@ namespace
 {
 constexpr UBaseType_t osal_to_freertos_priority(osal::priority_t p) noexcept
 {
-    // FreeRTOS priority range: 0 (idle) to configMAX_PRIORITIES-1.
-    constexpr osal::priority_t OSAL_MAX = osal::PRIORITY_HIGHEST;
-    const UBaseType_t          fr_max   = static_cast<UBaseType_t>(configMAX_PRIORITIES - 1U);
-    return static_cast<UBaseType_t>((static_cast<std::uint32_t>(p) * fr_max) / static_cast<std::uint32_t>(OSAL_MAX));
+    // FreeRTOS priority range: 0 (idle) to configMAX_PRIORITIES-1; out-of-range input clamps.
+    constexpr int fr_max = static_cast<int>(configMAX_PRIORITIES) - 1;
+    return static_cast<UBaseType_t>(osal::detail::osal_priority_to_step(p, fr_max));
 }
 
 constexpr TickType_t to_freertos_ticks(osal::tick_t t) noexcept
@@ -133,18 +134,12 @@ constexpr osal::result wait_result(BaseType_t rc, osal::tick_t timeout) noexcept
 
 constexpr osal::priority_t freertos_to_osal_priority(UBaseType_t priority) noexcept
 {
-    constexpr UBaseType_t fr_max = static_cast<UBaseType_t>(configMAX_PRIORITIES - 1U);
-    if (fr_max == 0U)
+    constexpr int fr_max = static_cast<int>(configMAX_PRIORITIES) - 1;
+    if (priority > static_cast<UBaseType_t>(fr_max))
     {
-        return osal::PRIORITY_NORMAL;
+        priority = static_cast<UBaseType_t>(fr_max);
     }
-
-    if (priority > fr_max)
-    {
-        priority = fr_max;
-    }
-
-    return static_cast<osal::priority_t>((static_cast<std::uint32_t>(priority) * osal::PRIORITY_HIGHEST) / fr_max);
+    return osal::detail::step_to_osal_priority(static_cast<int>(priority), fr_max);
 }
 }  // namespace
 
@@ -442,13 +437,36 @@ void fr_thread_wrapper_fn(void* arg) noexcept
 // Clock
 // ---------------------------------------------------------------------------
 
+namespace
+{
+// Extends the kernel tick count with its tick-overflow counter so the OSAL clocks do not wrap with TickType_t
+// (about 49.7 days for 32-bit ticks at 1 kHz). vTaskSetTimeOutState() samples both under one critical section, so,
+// like xTaskGetTickCount(), this must not be called from an ISR.
+template<typename Tick = TickType_t>
+std::uint64_t extended_tick_count() noexcept
+{
+    if constexpr (sizeof(Tick) >= sizeof(std::uint64_t))
+    {
+        return static_cast<std::uint64_t>(xTaskGetTickCount());
+    }
+    else
+    {
+        TimeOut_t sample{};
+        vTaskSetTimeOutState(&sample);
+        constexpr unsigned tick_bits = sizeof(Tick) * 8U;
+        return (static_cast<std::uint64_t>(static_cast<UBaseType_t>(sample.xOverflowCount)) << tick_bits) |
+               static_cast<std::uint64_t>(sample.xTimeOnEntering);
+    }
+}
+}  // namespace
+
 extern "C"
 {
-    // Uses xTaskGetTickCount() scaled by configTICK_RATE_HZ.
+    // Scales the overflow-extended tick count by configTICK_RATE_HZ; task context only.
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        const TickType_t ticks = xTaskGetTickCount();
-        return (static_cast<std::int64_t>(ticks) * 1000LL) / static_cast<std::int64_t>(configTICK_RATE_HZ);
+        const auto ticks = static_cast<std::int64_t>(extended_tick_count());
+        return (ticks * 1000LL) / static_cast<std::int64_t>(configTICK_RATE_HZ);
     }
 
     // FreeRTOS has no real-time wall clock; delegates to osal_clock_monotonic_ms().
@@ -458,9 +476,10 @@ extern "C"
         return osal_clock_monotonic_ms();
     }
 
+    // Returns the overflow-extended tick count truncated to osal::tick_t; task context only.
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(xTaskGetTickCount());
+        return static_cast<osal::tick_t>(extended_tick_count());
     }
 
     // Computed as 1,000,000 / configTICK_RATE_HZ.

@@ -25,6 +25,8 @@
 #include <osal/osal.hpp>
 #include <osal/detail/atomic_compat.hpp>
 
+#include "../common/priority_mapping.hpp"
+
 #include <zephyr/kernel.h>
 #include <zephyr/kernel_structs.h>
 #include <zephyr/sys/util.h>
@@ -81,22 +83,10 @@ constexpr std::uint64_t kNanosecondsPerSecond = 1'000'000'000ULL;
 
 [[nodiscard]] osal::priority_t zephyr_to_osal_priority(int priority) noexcept
 {
+    // Preemptive Zephyr priorities run from 0 (most urgent) to zmax; cooperative
+    // (negative) values clamp to the most urgent preemptive level.
     const int zmax = CONFIG_NUM_PREEMPT_PRIORITIES - 1;
-    if (zmax <= 0)
-    {
-        return osal::PRIORITY_NORMAL;
-    }
-
-    if (priority < 0)
-    {
-        priority = 0;
-    }
-    else if (priority > zmax)
-    {
-        priority = zmax;
-    }
-
-    return static_cast<osal::priority_t>(((zmax - priority) * osal::PRIORITY_HIGHEST) / zmax);
+    return osal::detail::step_to_osal_priority(zmax - priority, zmax);
 }
 
 // Zephyr exposes the live CPU mask through k_thread internals when SMP masks are enabled.
@@ -115,10 +105,10 @@ constexpr std::uint64_t kNanosecondsPerSecond = 1'000'000'000ULL;
 
 constexpr int osal_to_zephyr_priority(osal::priority_t p) noexcept
 {
-    // Map [0,255] -> [CONFIG_NUM_PREEMPT_PRIORITIES-1, 0]
+    // Map [0,255] -> [CONFIG_NUM_PREEMPT_PRIORITIES-1, 0]; out-of-range values clamp so
+    // they can never select a cooperative (negative) Zephyr priority.
     const int zmax = CONFIG_NUM_PREEMPT_PRIORITIES - 1;  // NOLINT(cppcoreguidelines-init-variables)
-    return zmax - static_cast<int>((static_cast<std::uint32_t>(p) * static_cast<std::uint32_t>(zmax)) /
-                                   static_cast<std::uint32_t>(osal::PRIORITY_HIGHEST));
+    return zmax - osal::detail::osal_priority_to_step(p, zmax);
 }
 
 k_timeout_t to_zephyr_timeout(osal::tick_t t) noexcept
@@ -367,7 +357,9 @@ extern "C"
         const std::int64_t resolution_ns = zephyr_cycle_resolution_ns();
         return (resolution_ns > 0) ? resolution_ns : 1'000'000LL;
 #else
-        return static_cast<std::int64_t>(osal_clock_tick_period_us()) * 1'000LL;
+        // k_uptime_get() reports whole milliseconds even on sub-millisecond ticks.
+        constexpr std::int64_t hz = CONFIG_SYS_CLOCK_TICKS_PER_SEC;
+        return hz >= 1'000 ? 1'000'000LL : (1'000'000'000LL + hz - 1) / hz;
 #endif
     }
 

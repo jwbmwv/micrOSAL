@@ -105,24 +105,33 @@ extern "C"
     /// @note Thread context only; actual scheduling/tick granularity is backend-specific.
     void osal_thread_sleep_ms(std::uint32_t ms) noexcept;
 
-    /// @brief Sends a backend-defined direct notification from thread context.
-    /// @param[in,out] handle  Target thread handle.
-    /// @param[in]     value   Backend-defined notification value.
+    /// @brief Posts a value to a thread's 32-bit notification word from thread context.
+    /// @details The value replaces the word and always marks a notification pending, so every post (including
+    ///          value 0) satisfies the target's current or next osal_task_notify_wait(). Posts made before the
+    ///          wait coalesce and the last value wins.
+    /// @param[in,out] handle  Target thread handle created by osal_thread_create().
+    /// @param[in]     value   New notification word.
     /// @return Success or a capability/backend notification error.
     osal::result osal_task_notify(osal::active_traits::thread_handle_t* handle, std::uint32_t value) noexcept;
-    /// @brief Sends a direct notification through the backend ISR path.
-    /// @param[in,out] handle  Target thread handle.
-    /// @param[in]     value   Backend-defined notification value.
+    /// @brief Posts a value to a thread's notification word from ISR context.
+    /// @details Same overwrite-and-mark-pending semantics as osal_task_notify().
+    /// @param[in,out] handle  Target thread handle created by osal_thread_create().
+    /// @param[in]     value   New notification word.
     /// @return Success or a capability/backend notification error.
     /// @pre The active backend's notification implementation supports the calling ISR context.
     osal::result osal_task_notify_isr(osal::active_traits::thread_handle_t* handle, std::uint32_t value) noexcept;
-    /// @brief Waits for a direct notification on the calling thread.
-    /// @param[in]  clear_on_entry  Notification bits to clear before waiting.
-    /// @param[in]  clear_on_exit   Notification bits to clear after receipt.
-    /// @param[out] value_out       Optional destination for the received value.
+    /// @brief Waits for a notification posted to the calling thread.
+    /// @details If no notification is pending, @p clear_on_entry bits are cleared from the word before waiting.
+    ///          A received notification is consumed, @p value_out receives the word, and then @p clear_on_exit bits
+    ///          are cleared. On timeout @p value_out receives the current word and nothing is cleared on exit.
+    /// @param[in]  clear_on_entry  Word bits to clear before waiting when no notification is pending.
+    /// @param[in]  clear_on_exit   Word bits to clear after a notification is received.
+    /// @param[out] value_out       Optional destination for the notification word.
     /// @param[in]  timeout_ticks   Wait limit in ticks; NO_WAIT polls and WAIT_FOREVER waits indefinitely.
-    /// @return Success or a timeout/capability/backend wait error.
-    /// @note Thread context only; clearing semantics follow the backend notification implementation.
+    /// @retval osal::ok()                 A notification was received.
+    /// @retval error_code::timeout        No notification arrived before the limit.
+    /// @retval error_code::not_supported  The backend, or the calling thread, cannot receive notifications.
+    /// @note Thread context only.
     osal::result osal_task_notify_wait(std::uint32_t clear_on_entry, std::uint32_t clear_on_exit,
                                        std::uint32_t* value_out, osal::tick_t timeout_ticks) noexcept;
     /// @brief Queries a thread identity token.
@@ -517,7 +526,8 @@ public:
     }
 
     /// @brief Sends a direct-to-task notification to this thread.
-    /// @param[in] value  32-bit value; semantics are backend-defined (usually a bitmask or increment).
+    /// @param[in] value  Replaces this thread's 32-bit notification word. Every call marks a notification
+    ///                   pending, so value 0 also wakes the waiter, and the last value posted before the wait wins.
     /// @retval osal::ok()                 The notification was sent successfully.
     /// @retval error_code::not_supported  The active backend has no task-notification support.
     /// @return Otherwise the backend notification error.
@@ -536,7 +546,7 @@ public:
     }
 
     /// @brief Sends a direct-to-task notification from ISR context.
-    /// @param[in] value  32-bit value; semantics are backend-defined.
+    /// @param[in] value  Replaces this thread's notification word; same semantics as notify().
     /// @retval osal::ok()                 The notification was sent successfully.
     /// @retval error_code::not_supported  The active backend has no task-notification support.
     /// @return Otherwise the backend notification error.
@@ -556,12 +566,12 @@ public:
 
     /// @brief Waits for a direct notification on the calling thread.
     /// @param[in]  timeout    Maximum wait; non-positive values poll.
-    /// @param[out] value_out  Receives the notification value (may be nullptr).
+    /// @param[out] value_out  Receives the notification word, also on timeout (may be nullptr).
     /// @retval osal::ok()                 A notification was received.
     /// @retval error_code::timeout        The wait expired.
-    /// @retval error_code::not_supported  The active backend has no task-notification support.
+    /// @retval error_code::not_supported  The backend, or the calling thread, cannot receive notifications.
     /// @return Otherwise the backend wait error.
-    /// @note Thread context only. Clears all notification bits after receipt.
+    /// @note Thread context only. Consumes the pending notification and clears the whole word after receipt.
     static result wait_for_notification(milliseconds timeout, std::uint32_t* value_out = nullptr) noexcept
     {
         if constexpr (task_notification_backend<active_backend>)

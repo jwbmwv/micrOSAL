@@ -128,6 +128,8 @@ struct default_capability_extensions
     static constexpr bool has_robust_mutex = false;
     /// @brief Backend tick period is fixed at one millisecond.
     static constexpr bool has_fixed_millisecond_tick_period = false;
+    /// @brief Compile-time tick rate in Hz, or 0 when clock_utils must query the period at runtime.
+    static constexpr std::uint32_t fixed_tick_hz = 0U;
 };
 
 template<typename Backend>
@@ -144,6 +146,10 @@ struct capability_extensions<backend_zephyr> : default_capability_extensions
     static constexpr bool can_reclaim_after_start = true;
 #endif
     static constexpr std::size_t queue_max_item_bytes = std::numeric_limits<std::size_t>::max();
+#if defined(CONFIG_SYS_CLOCK_TICKS_PER_SEC)
+    // Exact rate: 1'000'000 / Hz truncates, e.g. 30 us instead of 30.52 us at 32768 Hz.
+    static constexpr std::uint32_t fixed_tick_hz = CONFIG_SYS_CLOCK_TICKS_PER_SEC;
+#endif
 };
 
 template<>
@@ -1172,11 +1178,11 @@ struct capabilities<backend_embos> : detail::capability_extensions<backend_embos
     static constexpr bool has_isr_semaphore              = true;
     static constexpr bool has_timed_semaphore            = true;
     static constexpr bool has_thread_affinity            = false;
-    static constexpr bool has_timed_join                 = false;
+    static constexpr bool has_timed_join                 = true;  // done semaphore given by the entry trampoline
     static constexpr bool has_thread_suspend_resume      = false;
     static constexpr bool has_thread_local_data          = true;
     static constexpr bool has_dynamic_thread_priority    = true;  // OS_TASK_SetPriority
-    static constexpr bool has_task_notification          = true;  // OS_TASKEVENT direct task signalling
+    static constexpr bool has_task_notification          = true;  // notification word + one reserved OS_TASKEVENT bit
     static constexpr bool has_stack_overflow_detection   = true;  // OS_STACK_CHECK
     static constexpr bool has_cpu_load_stats             = true;  // OS_GetTaskLoad
     static constexpr bool has_isr_queue                  = true;

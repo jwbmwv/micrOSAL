@@ -63,6 +63,12 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
 
 - Linux/POSIX backend conformance and shared-emulation concurrency regressions
   exercise synchronization, timeout, and buffer contracts.
+- `test_backend_conformance` drives the shared `tick_extender` with fake 16-
+  and 32-bit counters: wraps at the maximum allowed half-period gap, a first
+  read in the upper half, a retry when another reader advances mid-read, four
+  concurrent readers, 64-bit passthrough, and overflow-free tick-to-ms
+  conversion. The lock-free compare-and-swap is not deterministically covered:
+  it only matters when a reader stalls for two half periods mid-read.
 - Portable adapter tests check exact byte copies with guard bytes and
   non-destructive unsupported peek.
 - Linux delayed-work fault injection exercises failed timer stop/close, rejected stale
@@ -144,14 +150,15 @@ diagnostics mode.
 | POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43 explicit ON |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | Hosted regressions; production threads unsupported |
 | RTEMS / INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profiles | No native SDK validation |
-| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 72/72 in each simulator allocation mode; static target cross-build with Arm GNU 13.2.1, compile-only |
+| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 75/75 in each simulator allocation mode and in the 32-bit-tick (`-m32`) mode; static target cross-build with Arm GNU 13.2.1, compile-only |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app | NuttX sim/nsh on x86-64 | 30/30 last recorded rerun |
 | Zephyr (`native_sim`) | CMake / ztest | Native Linux process | v3.7.0 and v4.5.0: 126 passed, 1 expected skip each |
 | Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 126 passed, 1 expected skip; SDK 0.17.4 cross-compiler with TLS enabled |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | CI targets v3.7.0 LTS and v4.5.0; no physical-board result |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
-| PX5 / VxWorks / Micrium / ChibiOS / embOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
+| embOS 5.18.0 (SEGGER CMSIS-embOS 1.1.1 pack) | CMake / CTest (`tests/embos/`, semihosting checks) | QEMU `mps2-an385` (Cortex-M3) | 79/79 checks with each of the seven Cortex-M3 libraries (`XR`, `R`, `S`, `SP`, `D`, `DP`, `DT`); local only, because the pack is under the SEGGER Friendly License — ❌ not on CI |
+| PX5 / VxWorks / Micrium / ChibiOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
 
 Hosted bare-metal validation uses a test-only single-process helper that drives
 the bare-metal tick source and cooperative contexts for the doctest binaries.
@@ -275,7 +282,17 @@ cmake -S tests/freertos -B build-freertos-dynamic -DCMAKE_BUILD_TYPE=Debug \
     -DOSAL_FREERTOS_TEST_DYNAMIC_ALLOC=ON
 cmake --build build-freertos-dynamic --parallel
 ctest --test-dir build-freertos-dynamic --output-on-failure
+
+# 32-bit TickType_t (needs g++-multilib) so the suite crosses a kernel tick wrap.
+cmake -S tests/freertos -B build-freertos-m32 -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32
+cmake --build build-freertos-m32 --parallel
+ctest --test-dir build-freertos-m32 --output-on-failure
 ```
+
+The test `FreeRTOSConfig.h` sets `configINITIAL_TICK_COUNT` 500 ticks below
+2^32. On Linux the POSIX port's `TickType_t` is 64-bit, so only the `-m32`
+build exercises the overflow-extended clock across a real kernel wrap.
 
 The Linux simulator uses linker wrappers to release the event mutex when
 FreeRTOS V11.1.0 cancels a POSIX condition waiter. The suite exercises
@@ -294,10 +311,12 @@ cmake --build build-threadx --parallel
 ctest --test-dir build-threadx --output-on-failure --timeout 30
 ```
 
-Nine focused cases cover exact odd-sized queue copies and guard bytes,
+Ten focused cases cover exact odd-sized queue copies and guard bytes,
 non-destructive unsupported peek, bounded semaphores, mutex lifecycle, native
 thread argument-pointer integrity and pool-slot reuse, stop-callback lifecycle,
-timer expiry, and retained ownership after unsupported started-timer reclamation.
+timer expiry, retained ownership after unsupported started-timer reclamation,
+and a monotonic clock that keeps counting across a real `tx_time_get()` wrap.
+The wrap case runs last because it sets the kernel tick to 21 ticks below 2^32.
 Cross-task readiness and cancellation each run ten handshakes per invocation,
 reusing the shared portable wait-worker check. In-flight callback close verifies
 timeout/retry and that another task can acquire source metadata while unregister
@@ -391,7 +410,7 @@ Legend:
 | Clock functions | `test_clock.cpp` | ✅ | Monotonic/system clocks, ticks, tick period and capability-gated high-resolution clock |
 | `osal::mutex` | `test_mutex.cpp` | ✅ | `try_lock_for` timeout path not tested |
 | `osal::semaphore` | `test_semaphore.cpp`, `test_embedded_adapters.cpp` | ✅ | Bounded permits and empty waits; Zephyr timer ISR verifies binary overflow in simulation |
-| `osal::thread` | `test_thread.cpp` | ✅ | Capability-gated identity, priority, affinity, current-CPU, execution-time and stack-watermark queries; FreeRTOS and Zephyr also check worker introspection. Native affinity mutation and embOS task events lack CI coverage |
+| `osal::thread` | `test_thread.cpp` | ✅ | Capability-gated identity, priority, affinity, current-CPU, execution-time and stack-watermark queries; FreeRTOS and Zephyr also check worker introspection. Native affinity mutation lacks CI coverage; embOS task events and join run only in the local QEMU harness |
 | `osal::queue` | `test_queue.cpp` | ⚠️ | Full detection and `try_send()` failure on a full queue are covered; true ISR-context `send_isr` / `receive_isr` coverage is still missing |
 | `osal::mailbox` | `test_mailbox.cpp` | ✅ | Hosted suite plus FreeRTOS, NuttX, and Zephyr backend suites cover single-slot send/receive, full detection, aliases, and cross-thread handoff |
 | `osal::timer` | `test_timer.cpp` | ✅ | One-shot and periodic both covered |
@@ -413,7 +432,7 @@ Legend:
 | `result` / `error_code` | `test_result.cpp` | ✅ | All error codes and comparison operators covered |
 | C API (`osal_c.h`) | `test_c_api.cpp` | ⚠️ | C11 compilation, shared queue status codes, hosted and Zephyr notification and delayed-work cases; no C ISR-context coverage |
 | Integration (multi-primitive) | `test_integration.cpp` | ⚠️ | Producer/consumer with queue+semaphore; no rwlock or memory_pool integration |
-| Thread task notification | `test_thread.cpp` | ⚠️ | Unsupported on Linux; native `xTaskNotify` round-trip on FreeRTOS; no embOS task-event coverage |
+| Thread task notification | `test_thread.cpp`, `tests/task_notify_contract.hpp` | ⚠️ | Unsupported on Linux; shared overwrite/pending/mask contract on the FreeRTOS simulator and the embOS QEMU harness (not CI); embOS harness also covers ISR posts and application task-event isolation |
 | `osal::osal_bus` | `tests/bus/test_osal_signal_backends.cpp` | ✅ | Hosted generic, delegated and Zephyr-tagged channels; native Zephyr `k_msgq` channel |
 | `osal::osal_signal` | `tests/bus/test_osal_signal_lcd.cpp`, `tests/bus/test_osal_signal_backends.cpp` | ✅ | Subscribe/unsubscribe, fan-out, FIFO ordering, full-queue drop semantics, delegated backend compilation, and native Zephyr pub/sub publish/receive are covered |
 | `osal::osal_signal_premium` | `tests/bus/test_osal_signal_premium.cpp`, `tests/bus/test_osal_signal_backends.cpp`, `tests/bus/test_owned_pubsub.cpp` | ✅ | Mock/Zephyr observers, value-copy publication, typed registry routing and separate owned-loan transport |

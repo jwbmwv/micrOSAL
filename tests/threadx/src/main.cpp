@@ -400,3 +400,21 @@ TEST_CASE("ThreadX SDK: timer reclamation policy retains a started timer")
     CHECK(osal_timer_destroy(&retained) == osal::error_code::not_supported);
     CHECK(retained.native != nullptr);
 }
+
+// Keep last: moves the kernel clock forward to just before its 32-bit wrap.
+TEST_CASE("ThreadX SDK: monotonic clock continues across the tx_time_get() wrap")
+{
+    std::int64_t last = osal_clock_monotonic_ms();
+    tx_time_set(0xFFFF'FFFFUL - 20UL);
+    for (int i = 0; i < 200 && tx_time_get() >= 0x8000'0000UL; ++i)
+    {
+        const std::int64_t now = osal_clock_monotonic_ms();
+        CHECK(now >= last);
+        last = now;
+        tx_thread_sleep(1);
+    }
+    REQUIRE(tx_time_get() < 0x8000'0000UL);
+    const std::int64_t after = osal_clock_monotonic_ms();
+    CHECK(after >= last);
+    CHECK(after >= static_cast<std::int64_t>((1ULL << 32U) * 1000U / TX_TIMER_TICKS_PER_SECOND));
+}

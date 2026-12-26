@@ -22,6 +22,9 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
+
 #include <os.h>  ///< µC/OS-III master header
 #include <atomic>
 #include <limits>
@@ -89,8 +92,12 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 
 struct uc_irq_guard
 {
-    CPU_SR state = CPU_SR_Save();
-    ~uc_irq_guard() { CPU_SR_Restore(state); }
+    // CPU_CRITICAL_ENTER/EXIT expand to code naming `cpu_sr`; they pick the port's CPU_SR_Save() arity.
+    CPU_SR cpu_sr = 0U;
+    uc_irq_guard() noexcept { CPU_CRITICAL_ENTER(); }
+    ~uc_irq_guard() { CPU_CRITICAL_EXIT(); }
+    uc_irq_guard(const uc_irq_guard&)            = delete;
+    uc_irq_guard& operator=(const uc_irq_guard&) = delete;
 };
 
 template<typename T, std::size_t N>
@@ -123,12 +130,19 @@ void pool_release(T (&pool)[N], std::atomic<bool> (&used)[N], T* p) noexcept
 // Helpers
 // ---------------------------------------------------------------------------
 
+static_assert(OS_CFG_PRIO_MAX >= 4U, "MicrOSAL Micrium backend needs at least two application priorities.");
+
+// 0 is reserved for the ISR handler task and OS_CFG_PRIO_MAX - 1 for idle, so
+// OSAL priorities map onto [OS_CFG_PRIO_MAX - 2, 1].
 constexpr OS_PRIO osal_to_uc_priority(osal::priority_t p) noexcept
 {
-    const OS_PRIO max_prio = OS_CFG_PRIO_MAX - 2U;  // 0 is reserved for ISR, max-1 for idle
-    return max_prio - static_cast<OS_PRIO>((static_cast<std::uint32_t>(p) * static_cast<std::uint32_t>(max_prio)) /
-                                           static_cast<std::uint32_t>(osal::PRIORITY_HIGHEST));
+    constexpr OS_PRIO lowest_prio = OS_CFG_PRIO_MAX - 2U;
+    return lowest_prio -
+           static_cast<OS_PRIO>(osal::detail::osal_priority_to_step(p, static_cast<int>(lowest_prio) - 1));
 }
+
+static_assert(osal_to_uc_priority(osal::PRIORITY_HIGHEST) == 1U);
+static_assert(osal_to_uc_priority(osal::PRIORITY_LOWEST) == OS_CFG_PRIO_MAX - 2U);
 
 constexpr OS_TICK to_uc_ticks(osal::tick_t t) noexcept
 {
@@ -200,6 +214,20 @@ osal::result uc_event_wait_impl(osal::active_traits::event_flags_handle_t* handl
     return osal::error_code::timeout;
 }
 
+// OSTimeGet() is an OS_TICK that wraps (about 49.7 days at 1 kHz with 32 bits); see tick_extender.hpp for the
+// once-per-half-wrap read requirement. Setting the tick backwards with OSTimeSet() reads as a forward wrap.
+osal::detail::tick_extender<OS_TICK> micrium_clock;
+
+std::uint64_t micrium_extended_ticks() noexcept
+{
+    return micrium_clock.now(
+        []
+        {
+            OS_ERR err;
+            return OSTimeGet(&err);
+        });
+}
+
 }  // namespace
 
 extern "C"
@@ -210,9 +238,7 @@ extern "C"
 
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        OS_ERR        err;
-        const OS_TICK ticks = OSTimeGet(&err);
-        return static_cast<std::int64_t>(ticks) * 1000LL / OSCfg_TickRate_Hz;
+        return osal::detail::ticks_to_ms(micrium_extended_ticks(), OSCfg_TickRate_Hz);
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -222,8 +248,7 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        OS_ERR err;
-        return static_cast<osal::tick_t>(OSTimeGet(&err));
+        return static_cast<osal::tick_t>(micrium_extended_ticks());
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept

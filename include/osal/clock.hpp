@@ -16,7 +16,7 @@
 ///
 ///          Tick conversion:
 ///          - osal::clock_utils provides portable tick ↔ ms helpers.
-///          - The tick period is queried at runtime via get_tick_period_us().
+///          - Use the configured tick frequency when available to avoid period truncation.
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
 /// @ingroup osal_clock
@@ -36,7 +36,7 @@ extern "C"
     /// @return Wall-clock milliseconds, or monotonic milliseconds when unsupported.
     std::int64_t osal_clock_system_ms() noexcept;
     /// @brief Returns the RTOS tick count.
-    /// @return Backend tick counter; rollover follows the backend and tick_t width.
+    /// @return Backend tick counter truncated to tick_t; it wraps with tick_t, not with a narrower native counter.
     osal::tick_t osal_clock_ticks() noexcept;
     /// @brief Returns the duration of one RTOS tick in microseconds.
     /// @return Backend tick period in microseconds.
@@ -88,7 +88,7 @@ struct high_resolution_clock
     static time_point now() noexcept;
 
     /// @brief Returns the nominal resolution of the draft source.
-    /// @return Native source resolution, or the backend tick period when unsupported.
+    /// @return Native source resolution, or the nominal fallback resolution.
     static duration resolution() noexcept;
 };
 
@@ -112,6 +112,13 @@ inline TimePoint saturating_add(TimePoint base, typename TimePoint::duration del
     const auto max_delta = TimePoint::max() - base;
     return (delta >= max_delta) ? TimePoint::max() : (base + delta);
 }
+
+/// Tick rate for clock_utils conversions, or 0 to use osal_clock_tick_period_us().
+#if defined(OSAL_TEST_DYNAMIC_TICK_PERIOD)
+inline constexpr std::uint64_t conversion_tick_hz = 0U;
+#else
+inline constexpr std::uint64_t conversion_tick_hz = active_capabilities::fixed_tick_hz;
+#endif
 
 }  // namespace detail
 
@@ -241,7 +248,7 @@ inline high_resolution_clock::time_point high_resolution_clock::now() noexcept
 
 inline high_resolution_clock::duration high_resolution_clock::resolution() noexcept
 {
-    if constexpr (is_supported)
+    if constexpr (is_supported || std::is_same_v<active_backend, backend_zephyr>)
     {
         return duration{osal_clock_high_resolution_resolution_ns()};
     }
@@ -276,27 +283,32 @@ struct clock_utils
             return static_cast<tick_t>((raw_milliseconds < static_cast<std::uint64_t>(kMax)) ? raw_milliseconds : kMax);
         }
 #endif
-        const std::uint32_t period_us = osal_clock_tick_period_us();
-        if (period_us == 0U)
+        std::uint64_t numerator   = 1'000U;
+        std::uint64_t denominator = 1'000U;
+        if constexpr (detail::conversion_tick_hz != 0U)
         {
-            // 1-tick-per-ms fallback — clamp to [NO_WAIT, WAIT_FOREVER-1].
-            const auto raw = static_cast<std::uint64_t>(ms.count());
-            return static_cast<tick_t>((raw < static_cast<std::uint64_t>(kMax)) ? raw : kMax);
+            numerator = detail::conversion_tick_hz;
         }
-        // Round up: ceil(ms * 1000 / period_us), then saturate.
-        constexpr std::uint64_t kMicrosecondsPerMillisecond = 1'000U;
-        const auto              raw_milliseconds            = static_cast<std::uint64_t>(ms.count());
-        const std::uint64_t     milliseconds_quotient       = raw_milliseconds / period_us;
-        const std::uint64_t     milliseconds_remainder      = raw_milliseconds % period_us;
-        const std::uint64_t     remainder_ticks =
-            ((milliseconds_remainder * kMicrosecondsPerMillisecond) + period_us - 1U) / period_us;
-        const auto max_ticks = static_cast<std::uint64_t>(kMax);
-        if (milliseconds_quotient > ((max_ticks - remainder_ticks) / kMicrosecondsPerMillisecond))
+        else
+        {
+            denominator = osal_clock_tick_period_us();
+            if (denominator == 0U)
+            {
+                // 1-tick-per-ms fallback — clamp to [NO_WAIT, WAIT_FOREVER-1].
+                const auto raw = static_cast<std::uint64_t>(ms.count());
+                return static_cast<tick_t>((raw < static_cast<std::uint64_t>(kMax)) ? raw : kMax);
+            }
+        }
+        // Split before multiplying so even milliseconds::max() can be saturated safely.
+        const auto raw             = static_cast<std::uint64_t>(ms.count());
+        const auto quotient        = raw / denominator;
+        const auto remainder_ticks = ((raw % denominator) * numerator + denominator - 1U) / denominator;
+        const auto max_ticks       = static_cast<std::uint64_t>(kMax);
+        if (remainder_ticks >= max_ticks || quotient > ((max_ticks - remainder_ticks) / numerator))
         {
             return kMax;
         }
-        const std::uint64_t ticks = (milliseconds_quotient * kMicrosecondsPerMillisecond) + remainder_ticks;
-        return static_cast<tick_t>((ticks < static_cast<std::uint64_t>(kMax)) ? ticks : kMax);
+        return static_cast<tick_t>(quotient * numerator + remainder_ticks);
     }
 
     /// @brief Converts RTOS ticks to milliseconds.
@@ -304,9 +316,23 @@ struct clock_utils
     /// @return Equivalent duration in milliseconds.
     static milliseconds ticks_to_ms(tick_t ticks) noexcept
     {
-        const std::uint32_t period_us = osal_clock_tick_period_us();
-        const std::uint64_t us        = static_cast<std::uint64_t>(ticks) * period_us;
-        return milliseconds{static_cast<std::int64_t>(us / 1000U)};
+        if constexpr (detail::conversion_tick_hz != 0U)
+        {
+            constexpr std::uint64_t hz           = detail::conversion_tick_hz;
+            const auto              count        = static_cast<std::uint64_t>(ticks);
+            const auto              remainder_ms = (count % hz) * 1'000U / hz;
+            if (count / hz > (static_cast<std::uint64_t>(milliseconds::max().count()) - remainder_ms) / 1'000U)
+            {
+                return milliseconds::max();
+            }
+            return milliseconds{static_cast<std::int64_t>((count / hz) * 1'000U + remainder_ms)};
+        }
+        else
+        {
+            const std::uint32_t period_us = osal_clock_tick_period_us();
+            const std::uint64_t us        = static_cast<std::uint64_t>(ticks) * period_us;
+            return milliseconds{static_cast<std::int64_t>(us / 1000U)};
+        }
     }
 
     /// @brief Returns current tick count.

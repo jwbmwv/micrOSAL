@@ -24,6 +24,8 @@
 #define OSAL_BACKEND_QNX
 #endif
 #include <osal/osal.hpp>
+
+#include "../common/priority_mapping.hpp"
 #include "../common/backend_timeout_adapter.hpp"
 
 #include <cassert>
@@ -59,7 +61,7 @@ int osal_to_qnx_priority(osal::priority_t p) noexcept
 {
     const int lo = sched_get_priority_min(SCHED_RR);
     const int hi = sched_get_priority_max(SCHED_RR);
-    return lo + static_cast<int>((static_cast<long>(p) * (hi - lo)) / 255L);
+    return lo + osal::detail::osal_priority_to_step(p, hi - lo);
 }
 
 // ---------------------------------------------------------------------------

@@ -27,6 +27,8 @@
 #include <osal/osal.hpp>
 #include <osal/detail/atomic_compat.hpp>
 #include "../common/backend_timeout_adapter.hpp"
+#include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
 
 #include <nuttx/config.h>
 #include <nuttx/semaphore.h>
@@ -171,6 +173,22 @@ void nx_timer_worker(void* arg) noexcept
     ctx->callback_gate.store(false, std::memory_order_release);
 }
 
+/// OSAL priorities are passed through 1:1, clamped to the valid OSAL and SCHED_RR range.
+int osal_to_nuttx_priority(osal::priority_t priority) noexcept
+{
+    const int clamped = static_cast<int>(osal::detail::clamp_osal_priority(priority));
+    const int minimum = sched_get_priority_min(SCHED_RR);
+    const int maximum = sched_get_priority_max(SCHED_RR);
+    if (clamped < minimum)
+    {
+        return minimum;
+    }
+    return clamped > maximum ? maximum : clamped;
+}
+
+// clock_systime_ticks() is 32 bits unless CONFIG_SYSTEM_TIME64; see tick_extender.hpp for the once-per-half-wrap
+// read requirement. Only osal_clock_ticks() depends on it, and only when osal::tick_t is wider than clock_t.
+osal::detail::tick_extender<std::make_unsigned_t<clock_t>> nuttx_tick_clock;
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -189,7 +207,8 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(clock_systime_ticks());
+        return static_cast<osal::tick_t>(
+            nuttx_tick_clock.now([] { return static_cast<std::make_unsigned_t<clock_t>>(clock_systime_ticks()); }));
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept
@@ -247,7 +266,7 @@ extern "C"
         struct sched_param sp
         {
         };
-        sp.sched_priority = static_cast<int>(priority);
+        sp.sched_priority = osal_to_nuttx_priority(priority);
         pthread_attr_setschedparam(&attr, &sp);
         pthread_attr_setschedpolicy(&attr, SCHED_RR);
 
@@ -308,7 +327,7 @@ extern "C"
         struct sched_param sp
         {
         };
-        sp.sched_priority = static_cast<int>(priority);
+        sp.sched_priority = osal_to_nuttx_priority(priority);
         return (pthread_setschedparam(*tid, SCHED_RR, &sp) == 0) ? osal::ok() : osal::error_code::unknown;
     }
 

@@ -436,6 +436,15 @@ the build exports the setting and the ABI guard rejects mismatches.
   removing a message. ThreadX/PX5 queues reserve 256 native words per slot and
   accept at most 16 native words per item; configurations exceeding either
   bound fail explicitly.
+- embOS sets AND/OR event matching per object, so `wait_all` waits for any
+  missing bit and re-checks until every requested bit is set or the timeout
+  expires. Reading `actual` and clearing on exit are separate calls, not one
+  atomic step.
+- embOS task notifications reserve one task-event bit on each micrOSAL thread
+  (`OSAL_EMBOS_NOTIFY_EVENT`, default the top `OS_TASKEVENT` bit); do not use
+  that bit for application task events on those threads. Tasks not created by
+  micrOSAL cannot be notified (`invalid_argument`) or wait (`not_supported`).
+  Value semantics match FreeRTOS (overwrite; every post wakes).
 - Micrium/embOS queue waits and ChibiOS event waits poll once per native tick.
   Their byte-copy critical sections must be included in target interrupt
   latency budgeting; these are not hardware latency guarantees.

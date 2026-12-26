@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <doctest/doctest.h>
 #include "../../portable_feature_checks.hpp"
+#include "../../task_notify_contract.hpp"
 #include <FreeRTOS.h>
 
 static_assert(osal::active_capabilities::has_thread_suspend_resume == (INCLUDE_vTaskSuspend == 1));
@@ -9,6 +10,7 @@ static_assert(osal::active_capabilities::has_dynamic_thread_priority == (INCLUDE
 namespace
 {
 alignas(portBYTE_ALIGNMENT) StackType_t wake_stack[1024];
+alignas(16) std::uint8_t notify_stack[65536];
 
 void check_feature(bool condition, const char* description)
 {
@@ -24,6 +26,11 @@ TEST_CASE("FreeRTOS portable features: queue and semaphore contracts")
 TEST_CASE("FreeRTOS portable features: notifications")
 {
     osal_test::verify_notification_contract(check_feature);
+}
+
+TEST_CASE("FreeRTOS portable features: task notification contract")
+{
+    osal_test::verify_task_notify_contract(check_feature, notify_stack, sizeof(notify_stack));
 }
 
 TEST_CASE("FreeRTOS portable features: memory pool recovery")

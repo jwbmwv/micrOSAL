@@ -350,6 +350,30 @@ jobs:
         # Timeout generous to allow FreeRTOS scheduler start + all tests
         run: ctest --test-dir build-freertos --output-on-failure --timeout 120
 
+  freertos-test-32bit-ticks:
+    # The Linux POSIX port's TickType_t is 64-bit; -m32 makes it 32-bit so the
+    # suite crosses a real kernel tick wrap (see configINITIAL_TICK_COUNT).
+    name: "FreeRTOS v11 (32-bit ticks, POSIX sim)"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake g++-multilib
+
+      - name: Configure
+        run: |
+          cmake -B build-freertos-m32 tests/freertos \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32
+
+      - name: Build
+        run: cmake --build build-freertos-m32 -j $(nproc)
+
+      - name: Test
+        run: ctest --test-dir build-freertos-m32 --output-on-failure --timeout 120
+
   freertos-arm-static:
     name: "FreeRTOS v11 static Cortex-M4F cross-build"
     runs-on: ubuntu-24.04

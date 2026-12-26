@@ -440,10 +440,51 @@ config MICRO_OSAL_BACKEND_MYNEWRTOS
 
 | Function                        | Contract                                                             |
 |---------------------------------|----------------------------------------------------------------------|
-| `osal_clock_monotonic_ms()`     | Returns ms since power-on; monotonically increasing; never negative |
+| `osal_clock_monotonic_ms()`     | Returns ms since power-on; monotonically increasing; never negative; must not wrap when a narrow native tick counter does |
 | `osal_clock_system_ms()`        | May return wall-clock time; may wrap on 32-bit systems              |
-| `osal_clock_ticks()`            | Returns current OS tick counter                                      |
+| `osal_clock_ticks()`            | Returns the OS tick count truncated to `tick_t`; wraps with `tick_t`, not with a narrower native counter |
 | `osal_clock_tick_period_us()`   | Returns microseconds per tick; used by `clock_utils::ms_to_ticks()`; `0` is treated as 1 ms per tick |
+
+The FreeRTOS backend extends `TickType_t` with the kernel tick-overflow count
+(sampled together by `vTaskSetTimeOutState()`), so its monotonic clock does not
+wrap after 2^32 ticks (about 49.7 days at 1 kHz). As with `xTaskGetTickCount()`,
+its clock functions are task-context only.
+
+The ThreadX, PX5, Micrium, ChibiOS and CMSIS-RTOS v1/v2 clocks, and the
+`osal_clock_ticks()` of embOS and NuttX, extend their native counter to 64 bits
+with `osal::detail::tick_extender` (`src/common/tick_extender.hpp`). It is
+lock-free and callable from any context, including ISRs, but it only sees the
+wraps it samples, and the backends do not start a timer to sample for you:
+
+> **Read requirement:** an OSAL clock read that uses the extender must complete
+> at least once per half wrap of the native counter (2^(N-1) ticks for an N-bit
+> counter), starting from boot. A longer gap loses whole wraps and the clock
+> jumps backwards.
+
+| Backend | Native counter | Half-wrap window |
+|---|---|---|
+| ThreadX, PX5 | `tx_time_get()` (`ULONG`, 32-bit on 32-bit ports) | 24.8 days at 1 kHz; 248 days at the default `TX_TIMER_TICKS_PER_SECOND` of 100 |
+| Micrium | `OSTimeGet()` (`OS_TICK`, 32-bit) | 24.8 days at 1 kHz |
+| CMSIS-RTOS2 | `osKernelGetTickCount()` (32-bit) | 24.8 days at 1 kHz |
+| CMSIS-RTOS v1 | `osKernelSysTick()` (32-bit at `osKernelSysTickFrequency`) | 2^31 / frequency: 13.4 s at 160 MHz when it counts CPU cycles (RTX), 24.8 days at 1 kHz |
+| ChibiOS | `chVTGetSystemTimeX()` (`CH_CFG_ST_RESOLUTION` bits) | 32-bit: 2.5 days at the default 10 kHz; 16-bit: 3.3 s at 10 kHz |
+| embOS, `osal_clock_ticks()` only | `OS_TIME_GetTicks32()` | 24.8 days at 1 kHz; matters only when `tick_t` is 64-bit |
+| NuttX, `osal_clock_ticks()` only | `clock_systime_ticks()` (32-bit without `CONFIG_SYSTEM_TIME64`) | 2^31 ticks; matters only when `tick_t` is 64-bit |
+
+In each extended backend `osal_clock_monotonic_ms()`, `osal_clock_system_ms()`
+and `osal_clock_ticks()` share one extender, so any of them satisfies the
+requirement (embOS and NuttX: `osal_clock_ticks()` only). A 64-bit native
+counter passes through unchanged. Setting the kernel tick backwards
+(`tx_time_set()`, `OSTimeSet()`) is read as a forward wrap; forward jumps of
+less than a half wrap are fine. Tick-to-millisecond conversion uses
+`osal::detail::ticks_to_ms()`, which does not overflow 64 bits even when the
+native counter runs at CPU frequency.
+
+The embOS monotonic clock is `OS_TIME_Get_us64()`, SEGGER's 64-bit timestamp.
+Zephyr (`k_uptime_get()`), VxWorks, QNX, NuttX, Linux, POSIX (and INTEGRITY and
+RTEMS, which reuse it) use 64-bit or `clock_gettime()` sources, and bare metal
+keeps a 64-bit counter, so none of them has a read requirement. VxWorks ticks
+come from `tick64Get()`.
 
 ### Timeout semantics
 

@@ -22,6 +22,9 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
+
 #include <ch.h>  ///< ChibiOS/RT header
 #include <cassert>
 #include <atomic>
@@ -169,7 +172,7 @@ void pool_simple_release(T (&pool)[N], std::atomic<bool> (&used)[N], T* p) noexc
 constexpr tprio_t osal_to_ch_priority(osal::priority_t p) noexcept
 {
     const tprio_t range = static_cast<tprio_t>(HIGHPRIO - LOWPRIO);
-    return LOWPRIO + static_cast<tprio_t>((static_cast<std::uint32_t>(p) * range) / static_cast<std::uint32_t>(255));
+    return LOWPRIO + static_cast<tprio_t>(osal::detail::osal_priority_to_step(p, static_cast<int>(range)));
 }
 
 constexpr sysinterval_t to_ch_ticks(osal::tick_t t) noexcept
@@ -255,7 +258,26 @@ osal::result ch_event_wait_impl(osal::active_traits::event_flags_handle_t* handl
     }
 }
 
+// chVTGetSystemTimeX() is a systime_t of CH_CFG_ST_RESOLUTION bits that wraps (about 5 days for 32 bits at the
+// default 10 kHz, 6.6 s for 16 bits); see tick_extender.hpp for the once-per-half-wrap read requirement.
+osal::detail::tick_extender<systime_t> chibios_clock;
+
+std::uint64_t chibios_extended_ticks() noexcept
+{
+    return chibios_clock.now([] { return chVTGetSystemTimeX(); });
+}
+
 }  // namespace
+
+// RT 7 takes void*; RT 8 takes stkline_t*. Both require the same working-area alignment.
+template<typename F>
+struct ch_first_param;
+template<typename R, typename P0, typename... Ps>
+struct ch_first_param<R (*)(P0, Ps...)>
+{
+    using type = P0;
+};
+using ch_working_area_ptr = ch_first_param<decltype(&chThdCreateStatic)>::type;
 
 extern "C"
 {
@@ -265,7 +287,7 @@ extern "C"
 
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        return static_cast<std::int64_t>(chVTGetSystemTimeX()) * 1000LL / CH_CFG_ST_FREQUENCY;
+        return osal::detail::ticks_to_ms(chibios_extended_ticks(), CH_CFG_ST_FREQUENCY);
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -275,7 +297,7 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(chVTGetSystemTimeX());
+        return static_cast<osal::tick_t>(chibios_extended_ticks());
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept
@@ -306,8 +328,8 @@ extern "C"
         }
 
         // ChibiOS entry signature: THD_FUNCTION(name, arg) => void name(void *arg)
-        slot->tp = chThdCreateStatic(stack, static_cast<size_t>(stack_bytes), osal_to_ch_priority(priority),
-                                     reinterpret_cast<tfunc_t>(entry), arg);
+        slot->tp = chThdCreateStatic(static_cast<ch_working_area_ptr>(stack), static_cast<size_t>(stack_bytes),
+                                     osal_to_ch_priority(priority), reinterpret_cast<tfunc_t>(entry), arg);
         if (slot->tp == nullptr)
         {
             pool_release_by_used(ch_threads, slot);

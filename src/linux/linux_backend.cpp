@@ -104,9 +104,7 @@ template<typename NativeThreadId>
     {
         return osal::PRIORITY_NORMAL;
     }
-
-    const int clamped_priority = std::clamp(native_priority, min_p, max_p);
-    return static_cast<osal::priority_t>(((clamped_priority - min_p) * osal::PRIORITY_HIGHEST) / (max_p - min_p));
+    return osal::detail::step_to_osal_priority(native_priority - min_p, max_p - min_p);
 }
 
 [[nodiscard]] osal::affinity_t cpu_set_to_affinity_mask(const cpu_set_t& cpuset) noexcept
@@ -561,10 +559,8 @@ extern "C"
         int policy{0};
         pthread_getschedparam(*thread_id, &policy, &sp);
         sp.sched_priority = sched_get_priority_min(policy) +
-                            static_cast<int>((static_cast<std::uint32_t>(priority) *
-                                              static_cast<std::uint32_t>(sched_get_priority_max(policy) -
-                                                                         sched_get_priority_min(policy))) /
-                                             static_cast<std::uint32_t>(osal::PRIORITY_HIGHEST));
+                            osal::detail::osal_priority_to_step(priority, sched_get_priority_max(policy) -
+                                                                              sched_get_priority_min(policy));
         return (pthread_setschedparam(*thread_id, policy, &sp) == 0) ? osal::ok() : osal::error_code::permission_denied;
     }
 
