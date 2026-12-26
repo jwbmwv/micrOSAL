@@ -271,18 +271,21 @@ TEST_CASE("backend conformance: tick extender retries when another reader advanc
 
 TEST_CASE("backend conformance: tick extender stays monotonic under concurrent readers")
 {
+    constexpr std::size_t                      reader_count     = 4U;
+    constexpr std::size_t                      reads_per_reader = 100'000U;
     osal::detail::tick_extender<std::uint16_t> extender;
     std::atomic<std::uint64_t>                 truth{0U};
     std::atomic<unsigned>                      failures{0U};
     const auto                                 read = [&] { return static_cast<std::uint16_t>(truth.load()); };
     std::vector<std::thread>                   readers;
-    for (int t = 0; t < 4; ++t)
+    readers.reserve(reader_count);
+    for (std::size_t t = 0U; t < reader_count; ++t)
     {
         readers.emplace_back(
             [&]
             {
                 std::uint64_t previous = 0U;
-                for (int i = 0; i < 100'000; ++i)
+                for (std::size_t i = 0U; i < reads_per_reader; ++i)
                 {
                     const std::uint64_t floor = truth.fetch_add(1U) + 1U;
                     const std::uint64_t value = extender.now(read);
@@ -299,7 +302,7 @@ TEST_CASE("backend conformance: tick extender stays monotonic under concurrent r
         reader.join();
     }
     CHECK(failures.load() == 0U);
-    CHECK(extender.now(read) == 400'000U);
+    CHECK(extender.now(read) == reader_count * reads_per_reader);
 }
 
 TEST_CASE("backend conformance: tick extender passes a 64-bit counter through")
