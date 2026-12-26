@@ -13,7 +13,7 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_isr_semaphore` | yes | yes | yes | yes | no | no | yes | yes | no | yes | yes | yes | no | no | no | yes | yes |
 | `has_timed_semaphore` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_thread_affinity` | no | config-dependent (yes/no) | no | no | no | yes | no | no | no | no | no | no | yes | no | no | no | no |
-| `has_timed_join` | no | yes | no | no | no | no | config-dependent (yes/no) | no | no | no | no | no | yes | no | no | no | no |
+| `has_timed_join` | no | yes | no | no | no | no | config-dependent (yes/no) | no | no | no | no | yes | yes | no | no | no | no |
 | `has_thread_suspend_resume` | config-dependent (yes/no) | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_thread_local_data` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_dynamic_thread_priority` | config-dependent (yes/no) | yes | yes | yes | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |

@@ -25,6 +25,8 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/priority_mapping.hpp"
+
 #include <vxWorks.h>
 #include <taskLib.h>
 #include <semLib.h>
@@ -92,7 +94,7 @@ vx_sem_slot* vx_sem_find(SEM_ID id) noexcept
 
 constexpr int osal_to_vx_priority(osal::priority_t p) noexcept
 {
-    return 255 - static_cast<int>(p);
+    return osal::PRIORITY_HIGHEST - osal::detail::clamp_osal_priority(p);
 }
 
 int to_vx_ticks(osal::tick_t t) noexcept
@@ -218,9 +220,10 @@ extern "C"
         return static_cast<std::int64_t>(ts.tv_sec) * 1000LL + static_cast<std::int64_t>(ts.tv_nsec) / 1'000'000LL;
     }
 
+    // tick64Get() is VxWorks's 64-bit tick count; tickGet() is a ULONG that wraps on 32-bit targets.
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(tickGet());
+        return static_cast<osal::tick_t>(tick64Get());
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept

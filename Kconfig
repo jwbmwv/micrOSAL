@@ -11,11 +11,13 @@ config MICRO_OSAL
 if MICRO_OSAL
 
 config MICRO_OSAL_STACK_SIZE_DEFAULT
-	int "Default thread stack size (bytes)"
+	int "Suggested application thread stack size (bytes)"
 	default 2048
 	help
-	  Default stack allocation when the application does not provide
-	  an explicit stack for a thread.
+	  Sizing hint for application-owned stacks, not an allocation request.
+	  Declare storage with K_THREAD_STACK_DEFINE and pass both the stack
+	  and K_THREAD_STACK_SIZEOF(stack) to the thread configuration.
+	  A missing stack or zero usable size is rejected.
 
 choice MICRO_OSAL_TICK_WIDTH
 	prompt "OSAL tick type width"

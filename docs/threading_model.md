@@ -47,7 +47,8 @@ caller-owned stack storage must still outlive the detached thread.
 
 ## Priority Model
 
-OSAL priority is an unsigned 8-bit value in `[0, 255]`:
+OSAL priority is a `priority_t` (`std::int32_t`) whose meaningful range is
+`[PRIORITY_LOWEST, PRIORITY_HIGHEST]` = `[0, 255]`:
 
 | OSAL value | Semantic |
 | --- | --- |
@@ -55,17 +56,48 @@ OSAL priority is an unsigned 8-bit value in `[0, 255]`:
 | 128 (`NORMAL`) | Default application level |
 | 255 (`HIGHEST`) | Highest real-time |
 
-Each backend maps this range linearly to its native priority scheme:
+Values outside `[0, 255]` are clamped by every backend before mapping, so an
+out-of-range request selects the nearest end of the range and never an invalid
+native level (for example a Zephyr cooperative priority or a FreeRTOS priority
+at or above `configMAX_PRIORITIES`).
 
-- **FreeRTOS** — mapped to `[0, configMAX_PRIORITIES-1]` (inverted scale).
-- **ThreadX / PX5** — mapped to `[0, TX_MAX_PRIORITIES-1]` (0 = highest).
-- **Zephyr** — mapped to Zephyr preemptive priorities `[zmax, 0]`.
-- **POSIX / Linux** — mapped to `SCHED_FIFO` priorities if `priority != NORMAL`;
-  otherwise inherits parent scheduling policy.
-- **Bare-metal** — production threads are unsupported; hosted tests ignore
-  priority and use cooperative scheduling.
-- **CMSIS-RTOS** — mapped to `osPriority` enum (7 levels: Idle…Realtime).
-- **CMSIS-RTOS2** — mapped to `osPriority_t` enum (56 levels: Idle…Realtime7).
+Backends with a contiguous native range use the shared mapping in
+`src/common/priority_mapping.hpp`. For a native range of `steps + 1` levels,
+step 0 being the least urgent:
+
+- forward: `step = clamp(p) * steps / 255` (floor), then converted to the
+  native numbering (Zephyr, ThreadX, PX5 and Micrium invert it);
+- reverse (`get_priority()`): `ceil(step * 255 / steps)`, the smallest OSAL
+  value of that native level.
+
+The reverse map makes `set_priority(get_priority())` an exact no-op for any
+native range of up to 256 levels. When the native range is narrower than 256
+values, several OSAL priorities share one native level, and `get_priority()`
+returns the level's smallest value rather than the value that was set. For
+example, Zephyr's default `CONFIG_NUM_PREEMPT_PRIORITIES=15` gives 14 steps,
+so about 18 consecutive OSAL values share each level. Threads that must run at
+distinct native priorities need OSAL values at least
+`ceil(255 / steps)` apart (19 for that Zephyr default), and should confirm
+this at startup by reading the priorities back.
+
+| Backend | Native mapping | `get_priority()` |
+| --- | --- | --- |
+| Zephyr | Shared mapping onto preemptive `[zmax, 0]`, `zmax = CONFIG_NUM_PREEMPT_PRIORITIES - 1` | Level's smallest OSAL value |
+| FreeRTOS | Shared mapping onto `[0, configMAX_PRIORITIES - 1]` | Level's smallest OSAL value |
+| POSIX, RTEMS, Integrity | `SCHED_FIFO` via the shared mapping when `priority != NORMAL`; otherwise the inherited policy | Shared reverse map over the thread's policy range; `SCHED_OTHER` (min == max) always reads `NORMAL` |
+| Linux | As POSIX | As POSIX |
+| ThreadX, PX5 | Shared mapping onto `[TX_MAX_PRIORITIES - 1, 0]` | `not_supported` |
+| Micrium | Shared mapping onto `[OS_CFG_PRIO_MAX - 2, 1]`; 0 (ISR handler task) and `OS_CFG_PRIO_MAX - 1` (idle) are never selected | `not_supported` |
+| ChibiOS | Shared mapping onto `[LOWPRIO, HIGHPRIO]` | `not_supported` |
+| QNX | Shared mapping onto `SCHED_RR [min, max]` | `not_supported` |
+| NuttX | Clamped OSAL value passed 1:1, then clamped to `SCHED_RR [min, max]` | `not_supported` |
+| embOS | Clamped OSAL value passed 1:1; 0 becomes 1 (lowest non-idle) | `not_supported` |
+| VxWorks | `255 - clamp(p)` (0 is most urgent) | `not_supported` |
+| CMSIS-RTOS | Buckets onto 7 `osPriority` values (Idle…Realtime) | `not_supported` |
+| CMSIS-RTOS2 | Buckets onto 9 of the `osPriority_t` values (Idle…Realtime7) | `not_supported` |
+| Bare-metal | Production threads are unsupported; hosted tests ignore priority | — |
+
+Where `get_priority()` is `not_supported`, it writes `PRIORITY_NORMAL` to its output.
 
 ---
 

@@ -6,6 +6,8 @@
 #include <sched.h>
 #include <cerrno>
 
+#include "../priority_mapping.hpp"
+
 namespace osal::detail
 {
 inline int configure_pthread_thread_attributes(pthread_attr_t* attr, priority_t priority, affinity_t affinity,
@@ -33,11 +35,8 @@ inline int configure_pthread_thread_attributes(pthread_attr_t* attr, priority_t 
             return errno;
         }
         sched_param parameter{};
-        parameter.sched_priority =
-            minimum +
-            static_cast<int>((static_cast<std::uint32_t>(priority) * static_cast<std::uint32_t>(maximum - minimum)) /
-                             static_cast<std::uint32_t>(PRIORITY_HIGHEST));
-        status = pthread_attr_setschedpolicy(attr, SCHED_FIFO);
+        parameter.sched_priority = minimum + osal_priority_to_step(priority, maximum - minimum);
+        status                   = pthread_attr_setschedpolicy(attr, SCHED_FIFO);
         if (status == 0)
         {
             status = pthread_attr_setschedparam(attr, &parameter);

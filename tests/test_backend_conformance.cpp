@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 #include <osal/osal.hpp>
 #include "../src/common/backend_timeout_adapter.hpp"
+#include "../src/common/priority_mapping.hpp"
+#include "../src/common/tick_extender.hpp"
 
 #include <array>
 #include <atomic>
@@ -10,6 +12,7 @@
 #include <cstdint>
 #include <limits>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -193,4 +196,122 @@ TEST_CASE("backend conformance: timespec conversion divides before multiplying")
     }
     CHECK(deadline.tv_nsec >= 0);
     CHECK(deadline.tv_nsec < 1'000'000'000L);
+}
+
+TEST_CASE("backend conformance: priority readback is the canonical value of its native level")
+{
+    for (int steps = 1; steps <= osal::PRIORITY_HIGHEST; ++steps)
+    {
+        int levels = 0;
+        int last   = -1;
+        for (osal::priority_t priority = osal::PRIORITY_LOWEST; priority <= osal::PRIORITY_HIGHEST; ++priority)
+        {
+            const int              step     = osal::detail::osal_priority_to_step(priority, steps);
+            const osal::priority_t readback = osal::detail::step_to_osal_priority(step, steps);
+            CHECK(readback <= priority);
+            CHECK(osal::detail::osal_priority_to_step(readback, steps) == step);
+            CHECK(osal::detail::step_to_osal_priority(osal::detail::osal_priority_to_step(readback, steps), steps) ==
+                  readback);
+            if (step != last)
+            {
+                CHECK(step == last + 1);
+                ++levels;
+                last = step;
+            }
+        }
+        CHECK(levels == steps + 1);
+        CHECK(osal::detail::osal_priority_to_step(osal::PRIORITY_HIGHEST + 45, steps) == steps);
+        CHECK(osal::detail::osal_priority_to_step(osal::PRIORITY_LOWEST - 5, steps) == 0);
+        CHECK(osal::detail::step_to_osal_priority(steps + 3, steps) == osal::PRIORITY_HIGHEST);
+        CHECK(osal::detail::step_to_osal_priority(-3, steps) == osal::PRIORITY_LOWEST);
+    }
+}
+
+TEST_CASE("backend conformance: tick extender follows a 16-bit counter across wraps")
+{
+    osal::detail::tick_extender<std::uint16_t> extender;
+    std::uint64_t                              truth = 0U;
+    // Gaps up to one half period (32768 ticks) are allowed between reads.
+    const std::array<std::uint64_t, 5> steps{1U, 32'768U, 12'345U, 32'767U, 7U};
+    for (std::size_t i = 0; i < 100U; ++i)
+    {
+        truth += steps[i % steps.size()];
+        CHECK(extender.now([&] { return static_cast<std::uint16_t>(truth); }) == truth);
+    }
+    CHECK(truth > 20U * 65'536U);
+}
+
+TEST_CASE("backend conformance: tick extender handles a first read in the upper half")
+{
+    osal::detail::tick_extender<std::uint32_t> extender;
+    CHECK(extender.now([] { return 0x9000'0000U; }) == 0x9000'0000ULL);
+    CHECK(extender.now([] { return 0x0000'0010U; }) == 0x1'0000'0010ULL);
+    CHECK(extender.now([] { return 0x8000'0000U; }) == 0x1'8000'0000ULL);
+    CHECK(extender.now([] { return 0x8000'0001U; }) == 0x1'8000'0001ULL);
+}
+
+TEST_CASE("backend conformance: tick extender retries when another reader advances mid-read")
+{
+    osal::detail::tick_extender<std::uint32_t> extender;
+    bool                                       first = true;
+    const std::uint64_t                        value = extender.now(
+        [&]
+        {
+            if (first)
+            {
+                // Another reader runs between this reader's epoch load and its sample.
+                first = false;
+                CHECK(extender.now([] { return 0x8000'0000U; }) == 0x8000'0000ULL);
+                CHECK(extender.now([] { return 0x0000'0008U; }) == 0x1'0000'0008ULL);
+            }
+            return 0x0000'0010U;
+        });
+    CHECK(value == 0x1'0000'0010ULL);
+}
+
+TEST_CASE("backend conformance: tick extender stays monotonic under concurrent readers")
+{
+    osal::detail::tick_extender<std::uint16_t> extender;
+    std::atomic<std::uint64_t>                 truth{0U};
+    std::atomic<unsigned>                      failures{0U};
+    const auto                                 read = [&] { return static_cast<std::uint16_t>(truth.load()); };
+    std::vector<std::thread>                   readers;
+    for (int t = 0; t < 4; ++t)
+    {
+        readers.emplace_back(
+            [&]
+            {
+                std::uint64_t previous = 0U;
+                for (int i = 0; i < 100'000; ++i)
+                {
+                    const std::uint64_t floor = truth.fetch_add(1U) + 1U;
+                    const std::uint64_t value = extender.now(read);
+                    if (value < floor || value < previous || value > truth.load())
+                    {
+                        failures.fetch_add(1U);
+                    }
+                    previous = value;
+                }
+            });
+    }
+    for (auto& reader : readers)
+    {
+        reader.join();
+    }
+    CHECK(failures.load() == 0U);
+    CHECK(extender.now(read) == 400'000U);
+}
+
+TEST_CASE("backend conformance: tick extender passes a 64-bit counter through")
+{
+    osal::detail::tick_extender<std::uint64_t> extender;
+    CHECK(extender.now([] { return 0xFFFF'FFFF'FFFF'FFF0ULL; }) == 0xFFFF'FFFF'FFFF'FFF0ULL);
+    CHECK(extender.now([] { return 5ULL; }) == 5ULL);
+}
+
+TEST_CASE("backend conformance: tick conversion to milliseconds")
+{
+    CHECK(osal::detail::ticks_to_ms(98'304U + 16'384U, 32'768U) == 3'500);
+    CHECK(osal::detail::ticks_to_ms(1ULL << 40U, 0U) == static_cast<std::int64_t>(1ULL << 40U));
+    CHECK(osal::detail::ticks_to_ms(1ULL << 56U, 160'000'000U) == 450'359'962'737);
 }

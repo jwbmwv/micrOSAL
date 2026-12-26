@@ -173,6 +173,35 @@ TEST_CASE("freertos/irq_mask_guard: nested scopes are safe")
 }
 
 // --------------------------------------------------------------------------
+// Clock
+// --------------------------------------------------------------------------
+
+TEST_CASE("freertos/clock: monotonic time continues across the kernel tick wrap")
+{
+    // FreeRTOSConfig.h starts the kernel just below 2^32 ticks; 32-bit TickType_t ports wrap there.
+    constexpr std::int64_t wrap_ms =
+        ((static_cast<std::int64_t>(UINT32_MAX) + 1) * 1000LL) / static_cast<std::int64_t>(configTICK_RATE_HZ);
+
+    std::int64_t previous = osal_clock_monotonic_ms();
+    for (int i = 0; (i < 400) && (previous < wrap_ms); ++i)
+    {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        const std::int64_t now = osal_clock_monotonic_ms();
+        CHECK(now >= previous);
+        previous = now;
+    }
+    REQUIRE(previous >= wrap_ms);
+    if constexpr (sizeof(TickType_t) == sizeof(std::uint32_t))
+    {
+        CHECK(xTaskGetTickCount() < static_cast<TickType_t>(configINITIAL_TICK_COUNT));
+    }
+    CHECK(osal::monotonic_clock::now().time_since_epoch().count() >= wrap_ms);
+
+    const osal::tick_t ticks = osal_clock_ticks();
+    CHECK(static_cast<osal::tick_t>(static_cast<osal::tick_t>(xTaskGetTickCount()) - ticks) <= 1U);
+}
+
+// --------------------------------------------------------------------------
 // osal::mutex
 // --------------------------------------------------------------------------
 
@@ -1324,6 +1353,79 @@ TEST_CASE("freertos/thread: introspection")
         CHECK(worker_priority >= osal::PRIORITY_LOWEST);
         CHECK(worker_priority <= osal::PRIORITY_HIGHEST);
     }
+
+    release.give();
+    REQUIRE(t.join().ok());
+}
+
+TEST_CASE("freertos/thread: priority readback round-trips and out-of-range values clamp")
+{
+    if constexpr (!osal::thread_priority_query_capability<osal::active_backend>::value)
+    {
+        return;
+    }
+
+    osal::semaphore ready{osal::semaphore_type::binary, 0U};
+    osal::semaphore release{osal::semaphore_type::binary, 0U};
+    REQUIRE(ready.valid());
+    REQUIRE(release.valid());
+
+    struct ctx_t
+    {
+        osal::semaphore* ready;
+        osal::semaphore* release;
+        TaskHandle_t     task;
+    };
+    ctx_t ctx{&ready, &release, nullptr};
+
+    constexpr std::size_t           kStack = 65536U;
+    alignas(16) static std::uint8_t stack[kStack];
+    osal::thread_config             cfg{};
+    cfg.entry = [](void* arg)
+    {
+        auto* c = static_cast<ctx_t*>(arg);
+        c->task = xTaskGetCurrentTaskHandle();
+        c->ready->give();
+        (void)c->release->take_for(osal::milliseconds{5000});
+    };
+    cfg.arg         = &ctx;
+    cfg.priority    = osal::PRIORITY_NORMAL;
+    cfg.stack       = stack;
+    cfg.stack_bytes = kStack;
+    cfg.name        = "fr_priority";
+
+    osal::thread t;
+    REQUIRE(t.create(cfg).ok());
+    REQUIRE(ready.take_for(osal::milliseconds{2000}));
+
+    int              levels   = 0;
+    osal::priority_t previous = -1;
+    for (osal::priority_t priority = osal::PRIORITY_LOWEST; priority <= osal::PRIORITY_HIGHEST; ++priority)
+    {
+        REQUIRE(t.set_priority(priority).ok());
+        const UBaseType_t native = uxTaskPriorityGet(ctx.task);
+
+        osal::priority_t readback = -1;
+        REQUIRE(t.get_priority(readback).ok());
+        CHECK(readback <= priority);
+        REQUIRE(t.set_priority(readback).ok());
+        CHECK(uxTaskPriorityGet(ctx.task) == native);
+
+        osal::priority_t again = -1;
+        REQUIRE(t.get_priority(again).ok());
+        CHECK(again == readback);
+        if (readback != previous)
+        {
+            ++levels;
+            previous = readback;
+        }
+    }
+    CHECK(levels == static_cast<int>(configMAX_PRIORITIES));
+
+    REQUIRE(t.set_priority(osal::PRIORITY_HIGHEST + 45).ok());
+    CHECK(uxTaskPriorityGet(ctx.task) == static_cast<UBaseType_t>(configMAX_PRIORITIES - 1));
+    REQUIRE(t.set_priority(osal::PRIORITY_LOWEST - 5).ok());
+    CHECK(uxTaskPriorityGet(ctx.task) == 0U);
 
     release.give();
     REQUIRE(t.join().ok());

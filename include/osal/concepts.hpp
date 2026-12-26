@@ -14,6 +14,7 @@
 #include "types.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <concepts>
 #include <type_traits>
 
@@ -80,6 +81,7 @@ concept backend_capabilities_spec = backend_tag<Backend> && requires {
     { capabilities<Backend>::has_priority_ceiling } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_robust_mutex } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_fixed_millisecond_tick_period } -> std::convertible_to<bool>;
+    { capabilities<Backend>::fixed_tick_hz } -> std::convertible_to<std::uint32_t>;
     { capabilities<Backend>::has_native_event_flags } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_isr_event_flags } -> std::convertible_to<bool>;
     { capabilities<Backend>::has_timed_event_flags } -> std::convertible_to<bool>;

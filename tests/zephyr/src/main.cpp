@@ -62,6 +62,14 @@ ZTEST(osal_clock, test_ticks_nonzero)
     zassert_true(t >= 0, "ticks should be >= 0 on a running kernel");
 }
 
+ZTEST(osal_clock, test_tick_conversion_uses_kernel_frequency)
+{
+    constexpr auto hz = CONFIG_SYS_CLOCK_TICKS_PER_SEC;
+    zassert_equal(osal::clock_utils::ms_to_ticks(osal::milliseconds{1000}), hz);
+    zassert_equal(osal::clock_utils::ticks_to_ms(hz).count(), 1000);
+    zassert_equal(osal::clock_utils::ms_to_ticks(osal::milliseconds{20}), (20ULL * hz + 999U) / 1000U);
+}
+
 ZTEST(osal_clock, test_high_resolution_clock)
 {
     auto before = osal::high_resolution_clock::now();
@@ -81,8 +89,8 @@ ZTEST(osal_clock, test_high_resolution_clock)
     }
     else
     {
-        zassert_equal(resolution.count(), tick_resolution.count(),
-                      "fallback high-resolution clock should report tick resolution");
+        zassert_true(resolution >= tick_resolution && resolution >= osal::milliseconds{1},
+                     "fallback resolution cannot be finer than the tick or millisecond uptime");
     }
 }
 
@@ -465,7 +473,7 @@ ZTEST(osal_mailbox, test_full_detection_and_aliases)
 
 ZTEST(osal_mailbox, test_cross_thread_send_receive)
 {
-    static osal::mailbox<uint32_t> mb;
+    osal::mailbox<uint32_t> mb;
     zassert_true(mb.valid(), NULL);
     g_xthread_mailbox = &mb;
 
@@ -663,6 +671,79 @@ ZTEST(osal_thread, test_introspection)
         zassert_true(osal::this_thread::get_affinity(current_affinity).ok(), "current affinity query should succeed");
         zassert_true(t.get_affinity(worker_affinity).ok(), "worker affinity query should succeed");
     }
+
+    release.give();
+    zassert_true(t.join().ok(), "join should succeed");
+}
+
+ZTEST(osal_thread, test_priority_round_trip_and_clamp)
+{
+    constexpr int zmax = CONFIG_NUM_PREEMPT_PRIORITIES - 1;
+    if (zmax <= 0)
+    {
+        ztest_test_skip();
+    }
+
+    osal::semaphore ready{osal::semaphore_type::binary, 0U};
+    osal::semaphore release{osal::semaphore_type::binary, 0U};
+    zassert_true(ready.valid(), NULL);
+    zassert_true(release.valid(), NULL);
+
+    struct ctx_t
+    {
+        osal::semaphore* ready;
+        osal::semaphore* release;
+        k_tid_t          tid;
+    };
+    ctx_t ctx{&ready, &release, nullptr};
+
+    osal::thread        t;
+    osal::thread_config cfg{};
+    cfg.entry = [](void* arg)
+    {
+        auto* c = static_cast<ctx_t*>(arg);
+        c->tid  = k_current_get();
+        c->ready->give();
+        (void)c->release->take();
+    };
+    cfg.arg         = &ctx;
+    cfg.priority    = osal::PRIORITY_NORMAL;
+    cfg.stack       = z_xthread_stack;
+    cfg.stack_bytes = K_THREAD_STACK_SIZEOF(z_xthread_stack);
+    cfg.name        = "z_priority";
+    zassert_true(t.create(cfg).ok(), "thread create should succeed");
+    zassert_true(ready.take_for(osal::milliseconds{2000}), "worker should signal readiness");
+
+    int              levels   = 0;
+    osal::priority_t previous = -1;
+    for (osal::priority_t priority = osal::PRIORITY_LOWEST; priority <= osal::PRIORITY_HIGHEST; ++priority)
+    {
+        zassert_true(t.set_priority(priority).ok(), "set_priority(%d) should succeed", priority);
+        const int native = k_thread_priority_get(ctx.tid);
+
+        osal::priority_t readback = -1;
+        zassert_true(t.get_priority(readback).ok(), NULL);
+        zassert_true(readback <= priority, "readback %d should be the smallest value of the level of %d", readback,
+                     priority);
+        zassert_true(t.set_priority(readback).ok(), NULL);
+        zassert_equal(k_thread_priority_get(ctx.tid), native,
+                      "set_priority(get_priority()) moved priority %d off native level %d", priority, native);
+
+        osal::priority_t again = -1;
+        zassert_true(t.get_priority(again).ok(), NULL);
+        zassert_equal(again, readback, NULL);
+        if (readback != previous)
+        {
+            ++levels;
+            previous = readback;
+        }
+    }
+    zassert_equal(levels, zmax + 1, "every preemptive Zephyr level should be reachable");
+
+    zassert_true(t.set_priority(osal::PRIORITY_HIGHEST + 45).ok(), NULL);
+    zassert_equal(k_thread_priority_get(ctx.tid), 0, "values above HIGHEST clamp to the most urgent preemptive level");
+    zassert_true(t.set_priority(osal::PRIORITY_LOWEST - 5).ok(), NULL);
+    zassert_equal(k_thread_priority_get(ctx.tid), zmax, "values below LOWEST clamp to the least urgent level");
 
     release.give();
     zassert_true(t.join().ok(), "join should succeed");
@@ -1151,6 +1232,21 @@ ZTEST(osal_pools, test_mutex_pool_exhaustion_and_recovery)
     osal::mutex recovered;
     zassert_true(recovered.valid(), "a returned pool slot should be reusable");
     zassert_true(recovered.close().ok(), NULL);
+}
+
+ZTEST(osal_pools, test_queue_pool_exhaustion_and_recovery)
+{
+    constexpr std::size_t         capacity = CONFIG_MICRO_OSAL_QUEUE_MAX;
+    osal::queue<std::uint32_t, 1> queues[capacity + 1U];
+    zassert_true(queues[capacity - 1U].try_send(42U));
+    zassert_true(queues[capacity].initialization_status().code() == osal::error_code::out_of_resources);
+    zassert_true(queues[capacity - 1U].close().ok());
+
+    osal::queue<std::uint32_t, 1> recovered;
+    std::uint32_t                 value{};
+    zassert_true(recovered.valid());
+    zassert_false(recovered.try_receive(value), "a reused queue must not expose the prior owner's messages");
+    zassert_true(recovered.try_send(17U) && recovered.try_receive(value) && value == 17U);
 }
 
 ZTEST_SUITE(osal_pools, NULL, NULL, NULL, NULL, NULL);

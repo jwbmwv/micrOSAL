@@ -8,6 +8,8 @@
 ///          - queue    → fixed-size values in caller-owned storage
 ///          - timer    → OS_TIMER_CreateEx / OS_TIMER_Start / OS_TIMER_Stop
 ///          - event_flags→ OS_EVENT_Set / OS_EVENT_GetMaskTimed / OS_EVENT_Reset
+///          - task notify→ per-thread 32-bit word + one reserved OS_TASKEVENT bit
+///                         (OSAL_EMBOS_NOTIFY_EVENT) waited with OS_TASKEVENT_GetSingle*
 ///
 ///          All kernel objects are held in static pools.
 ///          Dynamic allocation is never used.
@@ -21,6 +23,9 @@
 #define OSAL_BACKEND_EMBOS
 #endif
 #include <osal/osal.hpp>
+
+#include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
 
 #include <RTOS.h>  ///< SEGGER embOS header
 #include <atomic>
@@ -70,6 +75,59 @@ bounded_sem_count eos_sem_counts[OSAL_EMBOS_MAX_SEMS];
 
 OS_TASK           eos_tasks[OSAL_EMBOS_MAX_THREADS];
 std::atomic<bool> eos_task_used[OSAL_EMBOS_MAX_THREADS];
+
+// embOS task routines must not return (OS_ERR_TASK_ENDS_WITHOUT_TERMINATE), and a self-terminated task still uses
+// its control block and stack until the next task switch. Entries therefore run in eos_thread_trampoline, which
+// signals done and parks; join waits for done, then terminates the parked task before releasing the slot and stack.
+struct eos_thread_slot
+{
+    void (*entry)(void*) = nullptr;
+    void*        arg     = nullptr;
+    OS_SEMAPHORE done{};
+};
+eos_thread_slot eos_thread_slots[OSAL_EMBOS_MAX_THREADS];
+
+/// @brief Returns the pool index of @p task, or OSAL_EMBOS_MAX_THREADS for tasks not created by micrOSAL.
+std::size_t eos_task_index(const OS_TASK* task) noexcept
+{
+    const auto base = reinterpret_cast<std::uintptr_t>(&eos_tasks[0]);
+    const auto addr = reinterpret_cast<std::uintptr_t>(task);
+    if (addr < base || addr >= base + sizeof(eos_tasks) || ((addr - base) % sizeof(OS_TASK)) != 0U)
+    {
+        return OSAL_EMBOS_MAX_THREADS;
+    }
+    return (addr - base) / sizeof(OS_TASK);
+}
+
+void eos_thread_trampoline(void* context) noexcept
+{
+    auto* slot = static_cast<eos_thread_slot*>(context);
+    slot->entry(slot->arg);
+    OS_SEMAPHORE_Give(&slot->done);
+    for (;;)
+    {
+        OS_TASK_Suspend(nullptr);
+    }
+}
+
+// Task notification: a 32-bit word per pool task plus one reserved task-event bit that marks it pending. The
+// default is the top OS_TASKEVENT bit; override it if the application already uses that bit on OSAL threads.
+#ifndef OSAL_EMBOS_NOTIFY_EVENT
+#define OSAL_EMBOS_NOTIFY_EVENT (static_cast<OS_TASKEVENT>(1U) << ((sizeof(OS_TASKEVENT) * 8U) - 1U))
+#endif
+constexpr OS_TASKEVENT eos_notify_pending = static_cast<OS_TASKEVENT>(OSAL_EMBOS_NOTIFY_EVENT);
+static_assert(eos_notify_pending != 0U && (eos_notify_pending & (eos_notify_pending - 1U)) == 0U,
+              "OSAL_EMBOS_NOTIFY_EVENT must be exactly one OS_TASKEVENT bit");
+std::atomic<std::uint32_t> eos_notify_word[OSAL_EMBOS_MAX_THREADS];
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+
+/// @brief Returns the notification word of a pool task, or nullptr for tasks not created by micrOSAL.
+std::atomic<std::uint32_t>* eos_notify_word_of(const OS_TASK* task) noexcept
+{
+    const std::size_t index = eos_task_index(task);
+    return (index < OSAL_EMBOS_MAX_THREADS) ? &eos_notify_word[index] : nullptr;
+}
+
 OS_MUTEX          eos_mutexes[OSAL_EMBOS_MAX_MUTEXES];
 std::atomic<bool> eos_mutex_used[OSAL_EMBOS_MAX_MUTEXES];
 OS_SEMAPHORE      eos_sems[OSAL_EMBOS_MAX_SEMS];
@@ -168,22 +226,31 @@ void pool_release_by_used(T (&pool)[N], T* p) noexcept
 
 constexpr OS_PRIO osal_to_embos_priority(osal::priority_t p) noexcept
 {
-    if (p == 0U)
+    p = osal::detail::clamp_osal_priority(p);
+    if (p == 0)
     {
         return 1U;  // minimum non-idle
     }
     return static_cast<OS_PRIO>(p);
 }
 
+// embOS timed APIs accept 1..max(OS_TIME); larger values would wrap negative.
+constexpr OS_TIME embos_max_timeout = std::numeric_limits<OS_TIME>::max();
+
+// Callers handle WAIT_FOREVER (*Blocked APIs) and NO_WAIT (non-blocking APIs) before converting.
 constexpr OS_TIME to_embos_ticks(osal::tick_t t) noexcept
 {
     if (t == osal::WAIT_FOREVER)
     {
-        return 0;  // embOS: 0 = wait forever for timed operations
+        return embos_max_timeout;
     }
     if (t == osal::NO_WAIT)
     {
-        return 1;  // minimum ticks — checked separately
+        return 1;
+    }
+    if (t > static_cast<osal::tick_t>(embos_max_timeout))
+    {
+        return embos_max_timeout;
     }
     return static_cast<OS_TIME>(t);  // NOLINT(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
 }
@@ -211,6 +278,15 @@ void eos_timer_callback(void* p_arg) noexcept
     slot->callback_gate.store(false, std::memory_order_release);
 }
 
+// OS_TIME_GetTicks32() wraps (about 49.7 days at 1 kHz); see tick_extender.hpp for the once-per-half-wrap read
+// requirement. Only osal_clock_ticks() depends on it, and only when osal::tick_t is wider than 32 bits.
+osal::detail::tick_extender<std::uint32_t> embos_tick_clock;
+
+std::uint32_t embos_ticks32() noexcept
+{
+    return static_cast<std::uint32_t>(OS_TIME_GetTicks32());
+}
+
 }  // namespace
 
 extern "C"
@@ -219,9 +295,10 @@ extern "C"
     // Clock
     // ---------------------------------------------------------------------------
 
+    // OS_TIME_Get_us64() is embOS's 64-bit timestamp since reset, so this clock has no read requirement.
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        return static_cast<std::int64_t>(OS_TIME_GetResult_ms(OS_TIME_Get_Cycles()));
+        return static_cast<std::int64_t>(OS_TIME_Get_us64() / 1000U);
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -231,13 +308,14 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(OS_TIME_Get());
+        return static_cast<osal::tick_t>(embos_tick_clock.now(embos_ticks32));
     }
 
+    // Milliseconds per 1000 ticks is microseconds per tick; embOS requires a 1:1 tick-to-interrupt ratio here.
     std::uint32_t osal_clock_tick_period_us() noexcept
     {
-        const OS_U32 freq = OS_TIME_GetFreq();
-        return (freq > 0U) ? static_cast<std::uint32_t>(1'000'000U / freq) : 1000U;
+        const OS_U64 period_us = OS_TIME_ConvertTicks2ms(1000U);
+        return (period_us > 0U) ? static_cast<std::uint32_t>(period_us) : 1U;
     }
 
     // ---------------------------------------------------------------------------
@@ -262,20 +340,42 @@ extern "C"
             return osal::error_code::out_of_resources;
         }
 
-        OS_TASK_CreateEx(t, name != nullptr ? name : "osal", osal_to_embos_priority(priority),
-                         reinterpret_cast<void (*)(void*)>(entry), stack, static_cast<OS_UINT>(stack_bytes), 0U, arg);
+        const std::size_t index = eos_task_index(t);
+        eos_thread_slot&  slot  = eos_thread_slots[index];
+        slot.entry              = entry;
+        slot.arg                = arg;
+        OS_SEMAPHORE_Create(&slot.done, 0U);
+        eos_notify_word[index].store(0U, std::memory_order_relaxed);
+        OS_TASK_CreateEx(t, name != nullptr ? name : "osal", osal_to_embos_priority(priority), eos_thread_trampoline,
+                         stack, static_cast<OS_UINT>(stack_bytes), 0U, &slot);
         handle->native = static_cast<void*>(t);
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout*/) noexcept
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout_ticks) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
-        auto* t = static_cast<OS_TASK*>(handle->native);
-        OS_TASK_Terminate(t);
+        auto*             t     = static_cast<OS_TASK*>(handle->native);
+        const std::size_t index = eos_task_index(t);
+        if (index >= OSAL_EMBOS_MAX_THREADS)
+        {
+            return osal::error_code::invalid_argument;
+        }
+        OS_SEMAPHORE* done = &eos_thread_slots[index].done;
+        if (timeout_ticks == osal::WAIT_FOREVER)
+        {
+            OS_SEMAPHORE_TakeBlocked(done);
+        }
+        else if ((timeout_ticks == osal::NO_WAIT) ? (OS_SEMAPHORE_Take(done) == 0)
+                                                  : (OS_SEMAPHORE_TakeTimed(done, to_embos_ticks(timeout_ticks)) == 0))
+        {
+            return osal::error_code::timeout;
+        }
+        OS_TASK_Terminate(t);  // parked in eos_thread_trampoline, or ready to park
+        OS_SEMAPHORE_Delete(done);
         pool_release(eos_tasks, eos_task_used, t);
         handle->native = nullptr;
         return osal::ok();
@@ -326,7 +426,8 @@ extern "C"
 
     void osal_thread_sleep_ms(std::uint32_t ms) noexcept
     {
-        OS_TASK_Delay(static_cast<OS_TIME>(ms));
+        const OS_U64 ticks = OS_TIME_Convertms2Ticks(ms);
+        OS_TASK_Delay(ticks > static_cast<OS_U64>(embos_max_timeout) ? embos_max_timeout : static_cast<OS_TIME>(ticks));
     }
 
     // ---------------------------------------------------------------------------
@@ -366,15 +467,15 @@ extern "C"
         }
         auto* m = static_cast<OS_MUTEX*>(handle->native);
 
+        // OS_MUTEX_Lock() never blocks; OS_MUTEX_LockBlocked() always does.
         if (timeout_ticks == osal::WAIT_FOREVER)
         {
-            OS_MUTEX_Lock(m);
+            (void)OS_MUTEX_LockBlocked(m);
             return osal::ok();
         }
         if (timeout_ticks == osal::NO_WAIT)
         {
-            const int r = OS_MUTEX_LockTimed(m, 1U);
-            return (r != 0) ? osal::ok() : osal::error_code::would_block;
+            return (OS_MUTEX_Lock(m) != 0) ? osal::ok() : osal::error_code::would_block;
         }
         const int r = OS_MUTEX_LockTimed(m, to_embos_ticks(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
         return (r != 0) ? osal::ok() : osal::error_code::timeout;
@@ -462,15 +563,16 @@ extern "C"
         }
         auto* s = static_cast<OS_SEMAPHORE*>(handle->native);
 
+        // OS_SEMAPHORE_Take() never blocks; OS_SEMAPHORE_TakeBlocked() always does.
         if (timeout_ticks == osal::WAIT_FOREVER)
         {
-            OS_SEMAPHORE_Take(s);
+            OS_SEMAPHORE_TakeBlocked(s);
             eos_sem_counts[s - eos_sems].count.fetch_sub(1U, std::memory_order_relaxed);
             return osal::ok();
         }
         if (timeout_ticks == osal::NO_WAIT)
         {
-            const int r = OS_SEMAPHORE_TakeTimed(s, 1U);
+            const OS_BOOL r = OS_SEMAPHORE_Take(s);
             if (r != 0)
             {
                 eos_sem_counts[s - eos_sems].count.fetch_sub(1U, std::memory_order_relaxed);
@@ -539,8 +641,8 @@ extern "C"
         {
             return osal::error_code::invalid_argument;
         }
-        auto*      slot  = static_cast<eos_queue_slot*>(handle->native);
-        const auto start = OS_TIME_Get();
+        auto*               slot  = static_cast<eos_queue_slot*>(handle->native);
+        const std::uint32_t start = embos_ticks32();
         for (;;)
         {
             {
@@ -558,8 +660,7 @@ extern "C"
                 return osal::error_code::would_block;
             }
             if (timeout_ticks != osal::WAIT_FOREVER &&
-                static_cast<osal::tick_t>(static_cast<OS_U32>(OS_TIME_Get()) - static_cast<OS_U32>(start)) >=
-                    timeout_ticks)
+                static_cast<osal::tick_t>(embos_ticks32() - start) >= timeout_ticks)
             {
                 return osal::error_code::timeout;
             }
@@ -583,8 +684,8 @@ extern "C"
         {
             return osal::error_code::invalid_argument;
         }
-        auto*      slot  = static_cast<eos_queue_slot*>(handle->native);
-        const auto start = OS_TIME_Get();
+        auto*               slot  = static_cast<eos_queue_slot*>(handle->native);
+        const std::uint32_t start = embos_ticks32();
         for (;;)
         {
             {
@@ -602,8 +703,7 @@ extern "C"
                 return osal::error_code::would_block;
             }
             if (timeout_ticks != osal::WAIT_FOREVER &&
-                static_cast<osal::tick_t>(static_cast<OS_U32>(OS_TIME_Get()) - static_cast<OS_U32>(start)) >=
-                    timeout_ticks)
+                static_cast<osal::tick_t>(embos_ticks32() - start) >= timeout_ticks)
             {
                 return osal::error_code::timeout;
             }
@@ -780,13 +880,14 @@ extern "C"
         {
             return false;
         }
-        return OS_TIMER_IsRunningEx(&static_cast<const eos_timer_slot*>(handle->native)->tmr) != 0U;
+        return OS_TIMER_GetStatusEx(&static_cast<const eos_timer_slot*>(handle->native)->tmr) != 0;
     }
 
     // ---------------------------------------------------------------------------
     // Event flags (OS_EVENT — embOS native event object)
     // ---------------------------------------------------------------------------
 
+    // Manual reset keeps bits set until ResetMask; GetMask* then reads without consuming.
     osal::result osal_event_flags_create(osal::active_traits::event_flags_handle_t* handle) noexcept
     {
         OS_EVENT* e = pool_acquire(eos_events, eos_event_used);
@@ -794,7 +895,7 @@ extern "C"
         {
             return osal::error_code::out_of_resources;
         }
-        OS_EVENT_Create(e);
+        OS_EVENT_CreateEx(e, OS_EVENT_RESET_MODE_MANUAL);
         handle->native = static_cast<void*>(e);
         return osal::ok();
     }
@@ -819,11 +920,10 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        OS_EVENT_Set(static_cast<OS_EVENT*>(handle->native), static_cast<OS_EVENT_MASK>(bits));
+        OS_EVENT_SetMask(static_cast<OS_EVENT*>(handle->native), static_cast<OS_TASKEVENT>(bits));
         return osal::ok();
     }
 
-    // embOS OS_EVENT_Reset() clears all flags; selective clear is best-effort.
     osal::result osal_event_flags_clear(osal::active_traits::event_flags_handle_t* handle,
                                         osal::event_bits_t                         bits) noexcept
     {
@@ -831,7 +931,7 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        OS_EVENT_ResetMask(static_cast<OS_EVENT*>(handle->native), static_cast<OS_EVENT_MASK>(bits));
+        OS_EVENT_ResetMask(static_cast<OS_EVENT*>(handle->native), static_cast<OS_TASKEVENT>(bits));
         return osal::ok();
     }
 
@@ -841,7 +941,9 @@ extern "C"
         {
             return 0U;
         }
-        return static_cast<osal::event_bits_t>(OS_EVENT_Get(static_cast<const OS_EVENT*>(handle->native)));
+        // GetMask takes a non-const pointer but does not consume bits in manual reset mode.
+        auto* e = const_cast<OS_EVENT*>(static_cast<const OS_EVENT*>(handle->native));
+        return static_cast<osal::event_bits_t>(OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U)));
     }
 
     osal::result osal_event_flags_wait_any(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t bits,
@@ -852,34 +954,39 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*         e    = static_cast<OS_EVENT*>(handle->native);
-        OS_EVENT_MASK mask = static_cast<OS_EVENT_MASK>(bits);
-        OS_EVENT_MASK got  = 0U;
+        auto*              e    = static_cast<OS_EVENT*>(handle->native);
+        const OS_TASKEVENT mask = static_cast<OS_TASKEVENT>(bits);
+        OS_TASKEVENT       got  = 0U;
 
-        if (timeout == osal::WAIT_FOREVER)
+        if (timeout == osal::NO_WAIT)
         {
             got = OS_EVENT_GetMask(e, mask);
+        }
+        else if (timeout == osal::WAIT_FOREVER)
+        {
+            got = OS_EVENT_GetMaskBlocked(e, mask);
         }
         else
         {
             got = OS_EVENT_GetMaskTimed(e, mask, to_embos_ticks(timeout));
         }
 
-        if (got != 0U)
+        if (got == 0U)
         {
-            if (actual != nullptr)
-            {
-                *actual = static_cast<osal::event_bits_t>(got);
-            }
-            if (clear_on_exit)
-            {
-                OS_EVENT_ResetMask(e, got);
-            }
-            return osal::ok();
+            return osal::error_code::timeout;
         }
-        return osal::error_code::timeout;
+        if (actual != nullptr)
+        {
+            *actual = static_cast<osal::event_bits_t>(OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U)));
+        }
+        if (clear_on_exit)
+        {
+            OS_EVENT_ResetMask(e, got);
+        }
+        return osal::ok();
     }
 
+    // embOS mask mode (OR/AND) is per object, so wait_all waits for the missing bits in OR mode and re-checks.
     osal::result osal_event_flags_wait_all(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t bits,
                                            osal::event_bits_t* actual, bool clear_on_exit,
                                            osal::tick_t timeout) noexcept
@@ -888,32 +995,45 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*         e    = static_cast<OS_EVENT*>(handle->native);
-        OS_EVENT_MASK mask = static_cast<OS_EVENT_MASK>(bits);
-        OS_EVENT_MASK got  = 0U;
+        auto*               e     = static_cast<OS_EVENT*>(handle->native);
+        const OS_TASKEVENT  mask  = static_cast<OS_TASKEVENT>(bits);
+        const std::uint32_t start = embos_ticks32();  // unsigned so the elapsed difference survives a tick wrap
 
-        if (timeout == osal::WAIT_FOREVER)  // NOLINT(bugprone-branch-clone)
+        for (;;)
         {
-            got = OS_EVENT_GetMaskMode(e, mask, OS_EVENT_MODE_SET_ALL);
-        }
-        else
-        {
-            got = OS_EVENT_GetMaskModeTimed(e, mask, OS_EVENT_MODE_SET_ALL, to_embos_ticks(timeout));
+            const OS_TASKEVENT now = OS_EVENT_GetMask(e, mask);
+            if ((now & mask) == mask)
+            {
+                break;
+            }
+            if (timeout == osal::NO_WAIT)
+            {
+                return osal::error_code::timeout;
+            }
+            const OS_TASKEVENT missing = mask & ~now;
+            if (timeout == osal::WAIT_FOREVER)
+            {
+                (void)OS_EVENT_GetMaskBlocked(e, missing);
+                continue;
+            }
+            const std::uint32_t elapsed = embos_ticks32() - start;
+            const auto          limit   = static_cast<std::uint32_t>(to_embos_ticks(timeout));
+            if (elapsed >= limit)
+            {
+                return osal::error_code::timeout;
+            }
+            (void)OS_EVENT_GetMaskTimed(e, missing, static_cast<OS_TIME>(limit - elapsed));
         }
 
-        if ((got & mask) == mask)
+        if (actual != nullptr)
         {
-            if (actual != nullptr)
-            {
-                *actual = static_cast<osal::event_bits_t>(got);
-            }
-            if (clear_on_exit)
-            {
-                OS_EVENT_ResetMask(e, mask);
-            }
-            return osal::ok();
+            *actual = static_cast<osal::event_bits_t>(OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U)));
         }
-        return osal::error_code::timeout;
+        if (clear_on_exit)
+        {
+            OS_EVENT_ResetMask(e, mask);
+        }
+        return osal::ok();
     }
 
     osal::result osal_event_flags_set_isr(osal::active_traits::event_flags_handle_t* handle,
@@ -1001,72 +1121,69 @@ extern "C"
     // Task notification
     // ---------------------------------------------------------------------------
 
+    // Same contract as FreeRTOS eSetValueWithOverwrite: the value replaces the word and always marks it pending,
+    // so a zero value still wakes the waiter. Application task-event bits other than the reserved one are untouched.
     osal::result osal_task_notify(osal::active_traits::thread_handle_t* handle, std::uint32_t value) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
-        OS_TASKEVENT_Set(static_cast<OS_TASK*>(handle->native), static_cast<OS_TASKEVENT>(value));
+        auto* const task = static_cast<OS_TASK*>(handle->native);
+        auto* const word = eos_notify_word_of(task);
+        if (word == nullptr)
+        {
+            return osal::error_code::invalid_argument;
+        }
+        eos_irq_guard guard;  // word and pending bit change together relative to the waiter's entry clear
+        word->store(value, std::memory_order_release);
+        OS_TASKEVENT_Set(task, eos_notify_pending);
         return osal::ok();
     }
 
+    // The ISR must bracket embOS calls with OS_INT_Enter()/OS_INT_Leave().
     osal::result osal_task_notify_isr(osal::active_traits::thread_handle_t* handle, std::uint32_t value) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
-        {
-            return osal::error_code::not_initialized;
-        }
-        OS_TASKEVENT_SetFromISR(static_cast<OS_TASK*>(handle->native), static_cast<OS_TASKEVENT>(value));
-        return osal::ok();
+        return osal_task_notify(handle, value);
     }
 
-    // Maps onto OS_TASKEVENT_GetMaskedEx for finite waits and
-    // OS_TASKEVENT_GetMasked for indefinite waits.
-    // The clear_on_entry / clear_on_exit semantics are
-    // approximated: the calling task's pending event bits are returned
-    // in value_out and then cleared from the task's event register
-    // by the embOS receive primitive.
+    // Mirrors xTaskNotifyWait: entry bits clear only when nothing is pending, value_out is written even on timeout,
+    // and exit bits clear only after a notification is received.
     osal::result osal_task_notify_wait(std::uint32_t clear_on_entry, std::uint32_t clear_on_exit,
                                        std::uint32_t* value_out, osal::tick_t timeout_ticks) noexcept
     {
-        (void)clear_on_exit;  // embOS clears received bits automatically
-
-        // Best-effort clear of specified bits before waiting
-        if (clear_on_entry != 0U)
+        auto* const word = eos_notify_word_of(OS_TASK_GetID());
+        if (word == nullptr)
         {
-            OS_TASKEVENT_Clear(static_cast<OS_TASKEVENT>(clear_on_entry));
+            return osal::error_code::not_supported;
         }
-
-        OS_TASKEVENT received = 0U;
-        if (timeout_ticks == osal::WAIT_FOREVER)
         {
-            received = OS_TASKEVENT_GetMasked(static_cast<OS_TASKEVENT>(0xFFFFU));
-        }
-        else if (timeout_ticks == osal::NO_WAIT)
-        {
-            received = OS_TASKEVENT_Get();
-            if (received == 0U)
+            eos_irq_guard guard;
+            if ((OS_TASKEVENT_Get(nullptr) & eos_notify_pending) == 0U)
             {
-                return osal::error_code::timeout;
+                word->store(word->load(std::memory_order_relaxed) & ~clear_on_entry, std::memory_order_relaxed);
             }
         }
-        else
+        OS_TASKEVENT got = 0U;
+        if (timeout_ticks != osal::NO_WAIT)
         {
-            OS_TASKEVENT got = 0U;
-            const int    rc  =  // NOLINT(cppcoreguidelines-init-variables)
-                OS_TASKEVENT_GetMaskedEx(static_cast<OS_TASKEVENT>(0xFFFFU), to_embos_ticks(timeout_ticks), &got);
-            if (rc != 0)
-            {
-                return osal::error_code::timeout;
-            }
-            received = got;
+            got = (timeout_ticks == osal::WAIT_FOREVER)
+                      ? OS_TASKEVENT_GetSingleBlocked(eos_notify_pending)
+                      : OS_TASKEVENT_GetSingleTimed(eos_notify_pending, to_embos_ticks(timeout_ticks));
         }
-
+        eos_irq_guard guard;
+        // GetSingle* already consumed the bit; ClearEx also folds in a notify posted since the wake.
+        got |= OS_TASKEVENT_ClearEx(nullptr, eos_notify_pending);
+        const std::uint32_t value = word->load(std::memory_order_acquire);
         if (value_out != nullptr)
         {
-            *value_out = static_cast<std::uint32_t>(received);
+            *value_out = value;
         }
+        if ((got & eos_notify_pending) == 0U)
+        {
+            return osal::error_code::timeout;
+        }
+        word->store(value & ~clear_on_exit, std::memory_order_relaxed);
         return osal::ok();
     }
 

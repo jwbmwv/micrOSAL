@@ -27,6 +27,8 @@
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 0
 #define configUSE_TICKLESS_IDLE 0
 #define configTICK_RATE_HZ ((TickType_t)1000)  // 1 ms tick
+// Start 500 ticks before the 32-bit tick wrap so the suite exercises wrapped kernel ticks.
+#define configINITIAL_TICK_COUNT ((TickType_t)(0xFFFFFFFFUL - 500UL))
 #define configMAX_PRIORITIES 32
 #define configMINIMAL_STACK_SIZE ((unsigned short)256)
 #define configMAX_TASK_NAME_LEN 24

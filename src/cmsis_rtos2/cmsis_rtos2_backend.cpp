@@ -28,6 +28,8 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/tick_extender.hpp"
+
 #include <cmsis_os2.h>  ///< CMSIS-RTOS2 header
 #include <atomic>
 #include <cassert>
@@ -190,6 +192,15 @@ void cmsis2_timer_callback(void* arg) noexcept
     }
 }
 
+// osKernelGetTickCount() is 32 bits and wraps (about 49.7 days at 1 kHz); see tick_extender.hpp for the
+// once-per-half-wrap read requirement.
+osal::detail::tick_extender<std::uint32_t> cmsis2_clock;
+
+std::uint64_t cmsis2_extended_ticks() noexcept
+{
+    return cmsis2_clock.now([] { return static_cast<std::uint32_t>(osKernelGetTickCount()); });
+}
+
 }  // namespace
 
 extern "C"
@@ -198,15 +209,10 @@ extern "C"
     // Clock
     // ---------------------------------------------------------------------------
 
+    // A tick frequency of 0 (unknown) is treated as 1 kHz.
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        const uint32_t freq  = osKernelGetTickFreq();
-        const uint32_t ticks = osKernelGetTickCount();
-        if (freq > 0U)
-        {
-            return static_cast<std::int64_t>(ticks) * 1000 / static_cast<std::int64_t>(freq);
-        }
-        return static_cast<std::int64_t>(ticks);
+        return osal::detail::ticks_to_ms(cmsis2_extended_ticks(), osKernelGetTickFreq());
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -216,7 +222,7 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(osKernelGetTickCount());
+        return static_cast<osal::tick_t>(cmsis2_extended_ticks());
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept

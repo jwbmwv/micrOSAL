@@ -21,6 +21,9 @@
 #endif
 #include <osal/osal.hpp>
 
+#include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
+
 #include <tx_api.h>
 #include <atomic>
 #include <cassert>
@@ -106,8 +109,7 @@ void tx_thread_entry(ULONG index) noexcept
 constexpr UINT osal_to_tx_priority(osal::priority_t p) noexcept
 {
     const UINT tx_max = TX_MAX_PRIORITIES - 1U;
-    return tx_max - static_cast<UINT>((static_cast<std::uint32_t>(p) * static_cast<std::uint32_t>(tx_max)) /
-                                      static_cast<std::uint32_t>(osal::PRIORITY_HIGHEST));
+    return tx_max - static_cast<UINT>(osal::detail::osal_priority_to_step(p, static_cast<int>(tx_max)));
 }
 
 constexpr ULONG to_tx_ticks(osal::tick_t t) noexcept
@@ -143,6 +145,15 @@ struct tx_timer_ctx
 };
 tx_timer_ctx tx_timer_ctxs[OSAL_TX_MAX_TIMERS];
 
+// tx_time_get() is a ULONG that wraps (about 49.7 days at 1 kHz with 32 bits); see tick_extender.hpp for the
+// once-per-half-wrap read requirement. Setting the tick backwards with tx_time_set() reads as a forward wrap.
+osal::detail::tick_extender<ULONG> tx_clock;
+
+std::uint64_t tx_extended_ticks() noexcept
+{
+    return tx_clock.now([] { return tx_time_get(); });
+}
+
 }  // namespace
 
 extern "C"
@@ -153,7 +164,7 @@ extern "C"
 
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        return static_cast<std::int64_t>(tx_time_get()) * 1000LL / TX_TIMER_TICKS_PER_SECOND;
+        return osal::detail::ticks_to_ms(tx_extended_ticks(), TX_TIMER_TICKS_PER_SECOND);
     }
 
     std::int64_t osal_clock_system_ms() noexcept
@@ -163,7 +174,7 @@ extern "C"
 
     osal::tick_t osal_clock_ticks() noexcept
     {
-        return static_cast<osal::tick_t>(tx_time_get());
+        return static_cast<osal::tick_t>(tx_extended_ticks());
     }
 
     std::uint32_t osal_clock_tick_period_us() noexcept

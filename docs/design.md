@@ -237,10 +237,10 @@ Defined in `include/osal/clock.hpp`.  The key function:
 static tick_t ms_to_ticks(milliseconds ms) noexcept;
 ```
 
-It calls `osal_clock_tick_period_us()` which is provided by each backend and
-returns the number of microseconds per tick.  For the POSIX/Linux backends
-ticks are milliseconds (period = 1000 µs).  For FreeRTOS the period derives
-from `configTICK_RATE_HZ`.
+Fixed millisecond backends such as POSIX/Linux use the duration directly.
+Zephyr uses the configured tick frequency to avoid losing fractional
+microseconds. Other backends supply `osal_clock_tick_period_us()`; for
+FreeRTOS the period derives from `configTICK_RATE_HZ`.
 
 ---
 
@@ -822,7 +822,13 @@ need no per-primitive or per-backend conversion definitions.
 
 Conversion rounds up and saturates below `WAIT_FOREVER`; non-positive
 durations become `NO_WAIT`. Backends with a fixed one-millisecond tick use
-the millisecond count directly. Other backends query
+the millisecond count directly. Zephyr publishes `CONFIG_SYS_CLOCK_TICKS_PER_SEC`
+as `capabilities<backend_zephyr>::fixed_tick_hz`, and `clock_utils` uses it
+directly in both directions: at 32,768 Hz, one second is 32,768 ticks, not
+33,334 ticks calculated from a truncated 30 us period. Without a 64-bit
+cycle counter, the Zephyr high-resolution clock still uses millisecond
+uptime and reports no finer than one millisecond or one tick, whichever is
+coarser. It is not a hardware edge-capture API. Other backends query
 `osal_clock_tick_period_us()`, which each backend's `.cpp` provides.
 
 ### Deadline Helper
@@ -926,8 +932,8 @@ barrier APIs.
 `osal::thread::notify()`, `notify_isr()`, and the static
 `wait_for_notification()` implement a lightweight, lock-free event-delivery
 mechanism that bypasses the scheduler queue.  A 32-bit value can be posted
-to a thread's notification word and the recipient thread blocks until it is
-set.
+to a thread's notification word and the recipient thread blocks until a
+notification is pending.
 
 This is most useful on RTOS kernels that provide native task-notification
 primitives (FreeRTOS `xTaskNotify`, embOS task events).  On all other
@@ -936,6 +942,25 @@ backends the calls return `error_code::not_supported` (gated by
 `require_task_notification_support()` provide the corresponding compile-time
 query and hard-fail helper.
 
+Both native backends follow FreeRTOS `eSetValueWithOverwrite` /
+`xTaskNotifyWait` semantics:
+
+- Every post overwrites the notification word and marks it pending, so the
+  last value wins and a value of 0 still wakes the waiter.
+- A wait consumes the pending notification. `value_out` receives the word on
+  success and also on timeout.
+- `osal_task_notify_wait()`'s `clear_on_entry` bits are cleared only when
+  nothing is pending, and its `clear_on_exit` bits only after a notification is
+  received. The C++ wait clears the whole word after receipt.
+
+embOS keeps a 32-bit word per micrOSAL thread and marks it pending with one
+reserved task-event bit, `OSAL_EMBOS_NOTIFY_EVENT` (default: the top
+`OS_TASKEVENT` bit). Define it to another single bit if the application already
+uses that bit on micrOSAL threads; other task-event bits are neither consumed
+nor reported by notification waits. Only threads created by micrOSAL have a
+word: notifying another task returns `invalid_argument`, and waiting from one
+returns `not_supported`.
+
 For richer, backend-agnostic notification semantics that are not tied to a
 specific thread object, use `osal::notification<Slots>` below.
 
@@ -943,17 +968,20 @@ specific thread object, use `osal::notification<Slots>` below.
 
 | Method | Description |
 | --- | --- |
-| `notify(value = 0)` | Post `value` to the thread's notification word from a normal context. |
-| `notify_isr(value = 0)` | Post `value` from an ISR context (uses the RTOS ISR-safe variant). |
-| `static wait_for_notification(timeout, value_out*)` | Block until a notification arrives or `timeout` expires.  Optionally receive the posted value via `value_out`. |
+| `notify(value = 0)` | Overwrite the thread's notification word with `value` and mark it pending, from a normal context. |
+| `notify_isr(value = 0)` | Same as `notify()` from an ISR context (uses the RTOS ISR-safe variant). |
+| `static wait_for_notification(timeout, value_out*)` | Block until a notification is pending or `timeout` expires. `value_out` receives the word, also on timeout; after receipt the word is cleared. |
 
 ### Task Notification Native vs Unsupported Path
 
 | Strategy | Backends | Implementation |
 | --- | --- | --- |
-| Native — `xTaskNotify` / `xTaskNotifyWait` | FreeRTOS | Inline in `src/freertos/freertos_backend.cpp` |
-| Native — `OS_TASKEVENT_Set` / `GetMasked` | embOS | Inline in `src/embos/embos_backend.cpp` |
+| Native — `xTaskNotify(eSetValueWithOverwrite)` / `xTaskNotifyWait` | FreeRTOS | Inline in `src/freertos/freertos_backend.cpp` |
+| Native — per-thread word + reserved bit, `OS_TASKEVENT_Set` / `OS_TASKEVENT_GetSingleTimed` | embOS | Inline in `src/embos/embos_backend.cpp` |
 | Unsupported path (`not_supported`) | All other 13 backends | `src/common/emulated_task_notify.inl` |
+
+The shared contract checks in `tests/task_notify_contract.hpp` run in the
+FreeRTOS simulator suite and in the embOS QEMU harness (`tests/embos/`).
 
 ---
 
