@@ -589,10 +589,85 @@ void test_event_flags()
     check(osal_event_flags_destroy(&event).ok(), "event-flags group destroyed");
 }
 
+void test_wait_all_snapshots()
+{
+    osal::active_traits::event_flags_handle_t event{};
+    if (!osal_event_flags_create(&event).ok())
+    {
+        check(false, "wait_all snapshot group created");
+        return;
+    }
+    struct probe
+    {
+        osal::active_traits::event_flags_handle_t& event;
+        osal::semaphore                            finished{osal::semaphore_type::binary, 0U};
+        bool                                       rescued{false};
+    };
+
+    for (const osal::tick_t timeout : {osal::tick_t{100U}, osal::WAIT_FOREVER})
+    {
+        probe               p{event};
+        osal::thread        setter;
+        osal::thread_config cfg{};
+        cfg.entry = [](void* arg)
+        {
+            auto& ctx = *static_cast<probe*>(arg);
+            (void)osal_event_flags_set(&ctx.event, 3U);
+            // Bound a regression that blocks again after losing the first match.
+            if (!ctx.finished.take_for(osal::milliseconds{500}))
+            {
+                ctx.rescued = true;
+                (void)osal_event_flags_set(&ctx.event, 3U);
+            }
+        };
+        cfg.arg         = &p;
+        cfg.stack       = worker_stack;
+        cfg.stack_bytes = sizeof(worker_stack);
+        cfg.priority    = osal::PRIORITY_NORMAL;
+        if (!setter.create(cfg).ok())
+        {
+            check(false, "wait_all snapshot setter created");
+            break;
+        }
+        osal::event_bits_t actual = 0U;
+        check(osal_event_flags_get(&event) == 0U, "the lower-priority setter runs only once wait_all blocks");
+        clear_after_match = static_cast<OS_EVENT*>(event.native);
+        const auto result = osal_event_flags_wait_all(&event, 3U, &actual, false, timeout);
+        p.finished.give();
+        check(setter.join().ok(), "wait_all snapshot setter joined");
+        check(result.ok() && actual == 3U && clear_after_match == nullptr && !p.rescued,
+              "wait_all preserves a full timed or forever native match across a competing clear");
+        clear_after_match = nullptr;
+        check(osal_event_flags_get(&event) == 0U, "the competing clear removed the entire native match");
+        (void)osal_event_flags_clear(&event, 3U);
+    }
+
+    // The runner sees bit 1 before blocking, but the setter clears it before posting bit 2.
+    check(osal_event_flags_set(&event, 1U).ok(), "first partial snapshot posted");
+    osal::thread        setter;
+    osal::thread_config cfg{};
+    cfg.entry = [](void* arg)
+    {
+        auto* e = static_cast<osal::active_traits::event_flags_handle_t*>(arg);
+        (void)osal_event_flags_clear(e, 1U);
+        (void)osal_event_flags_set(e, 2U);
+    };
+    cfg.arg         = &event;
+    cfg.stack       = worker_stack;
+    cfg.stack_bytes = sizeof(worker_stack);
+    cfg.priority    = osal::PRIORITY_NORMAL;
+    check(setter.create(cfg).ok(), "partial snapshot setter created");
+    check(osal_event_flags_wait_all(&event, 3U, nullptr, false, 50U) == osal::error_code::timeout,
+          "wait_all does not combine disjoint partial snapshots");
+    check(setter.join().ok() && osal_event_flags_get(&event) == 2U, "only the second partial snapshot remains");
+    check(osal_event_flags_destroy(&event).ok(), "wait_all snapshot group destroyed");
+}
+
 void runner(void*)
 {
     test_blocking_primitives();
     test_event_flags();
+    test_wait_all_snapshots();
     osal_test::verify_task_notify_contract(check, worker_stack, sizeof(worker_stack));
     test_isr_notify();
     test_app_event_isolation();

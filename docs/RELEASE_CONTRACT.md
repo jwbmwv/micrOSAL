@@ -443,10 +443,10 @@ the build exports the setting and the ABI guard rejects mismatches.
   accept at most 16 native words per item; configurations exceeding either
   bound fail explicitly.
 - embOS sets AND/OR event matching per object, so `wait_all` waits for any
-  missing bit and re-checks until every requested bit is set or the timeout
-  expires. `actual` preserves the matched snapshot even if another task clears
-  bits before return. Matching and clearing on exit are separate calls, not
-  one atomic step.
+  missing bit. A single poll or native wait must report the entire mask;
+  partial snapshots from different times are never combined. `actual` preserves
+  a complete match even if another task clears bits before return. Matching
+  and clearing on exit are separate calls, not one atomic step.
 - embOS task notifications reserve one task-event bit on each micrOSAL thread
   (`OSAL_EMBOS_NOTIFY_EVENT`, default the top `OS_TASKEVENT` bit); do not use
   that bit for application task events on those threads. Tasks not created by

@@ -318,3 +318,29 @@ TEST_CASE("backend conformance: tick conversion to milliseconds")
     CHECK(osal::detail::ticks_to_ms(1ULL << 40U, 0U) == static_cast<std::int64_t>(1ULL << 40U));
     CHECK(osal::detail::ticks_to_ms(1ULL << 56U, 160'000'000U) == 450'359'962'737);
 }
+
+TEST_CASE("backend conformance: tick conversion saturates at the signed millisecond limit")
+{
+    using osal::detail::ticks_to_ms;
+    constexpr auto max_ms = std::numeric_limits<std::int64_t>::max();
+    constexpr auto limit  = static_cast<std::uint64_t>(max_ms);
+    for (const auto hz : {0U, 1'000U})
+    {
+        CHECK(ticks_to_ms(limit - 1U, hz) == max_ms - 1);
+        CHECK(ticks_to_ms(limit, hz) == max_ms);
+        CHECK(ticks_to_ms(limit + 1U, hz) == max_ms);
+    }
+    CHECK(ticks_to_ms(limit / 2U, 500U) == max_ms - 1);
+    CHECK(ticks_to_ms(limit / 2U + 1U, 500U) == max_ms);
+    CHECK(ticks_to_ms(std::numeric_limits<std::uint64_t>::max(), 1U) == max_ms);
+}
+
+TEST_CASE("backend conformance: tick conversion keeps fractional milliseconds exact at wide frequencies")
+{
+    using osal::detail::ticks_to_ms;
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    CHECK(ticks_to_ms(max / 2U, max) == 499);
+    CHECK(ticks_to_ms(max / 2U + 1U, max) == 500);
+    CHECK(ticks_to_ms(max - 1U, max) == 999);
+    CHECK(ticks_to_ms(max, max / 2U + 1U) == 1'999);
+}

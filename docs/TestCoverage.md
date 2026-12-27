@@ -69,8 +69,9 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
 - `test_backend_conformance` drives the shared `tick_extender` with fake 16-
   and 32-bit counters: wraps at the maximum allowed half-period gap, a first
   read in the upper half, a retry when another reader advances mid-read, four
-  concurrent readers, 64-bit passthrough, and overflow-free tick-to-ms
-  conversion. The lock-free compare-and-swap is not deterministically covered:
+  concurrent readers, 64-bit passthrough, signed millisecond saturation and
+  exact conversion at frequencies up to `UINT64_MAX`. The lock-free
+  compare-and-swap is not deterministically covered:
   it only matters when a reader stalls for two half periods mid-read.
 - Portable adapter tests check exact byte copies with guard bytes and
   non-destructive unsupported peek.
@@ -160,7 +161,7 @@ diagnostics mode.
 | Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 126 passed, 1 expected skip; SDK 0.17.4 cross-compiler with TLS enabled |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | CI targets v3.7.0 LTS and v4.5.0; no physical-board result |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
-| embOS 5.18.0 (SEGGER CMSIS-embOS 1.1.1 pack) | CMake / CTest (`tests/embos/`, semihosting checks) | QEMU `mps2-an385` (Cortex-M3) | 79/79 checks with each of the seven Cortex-M3 libraries (`XR`, `R`, `S`, `SP`, `D`, `DP`, `DT`); local only, because the pack is under the SEGGER Friendly License — ❌ not on CI |
+| embOS 5.18.0 (SEGGER CMSIS-embOS 1.1.1 pack) | CMake / CTest (`tests/embos/`, semihosting checks) | QEMU `mps2-an385` (Cortex-M3) | 170/170 checks in `DP`, including competing clears and simulated long waits. The earlier 79-check suite passed with all seven libraries (`XR`, `R`, `S`, `SP`, `D`, `DP`, `DT`). Local only, because the pack is under the SEGGER Friendly License — ❌ not on CI |
 | PX5 / VxWorks / Micrium / ChibiOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
 
 Hosted bare-metal validation uses a test-only single-process helper that drives
@@ -455,6 +456,8 @@ high-resolution clock coverage, and native Zephyr bus-layer coverage.
 - **`native_sim`** (Zephyr **v3.7.0 LTS**) and **`native_sim/native`**
   (Zephyr **v4.5.0**) — isolated checkouts of both release tags are built with
   the host GCC 13.3 toolchain and C++20 locally.
+  Both CI versions also run separate blocking builds at 32,768 Hz and with
+  15 preemptive priorities, independently of the advisory Twister sweep.
   The single-CPU runs skip the test for unsupported timer reclamation.
 - **`qemu_x86_64`** (Zephyr **v4.5.0**, two-CPU SMP) — CI stops QEMU on the
   final ztest verdict. A failure or a missing verdict fails the job.

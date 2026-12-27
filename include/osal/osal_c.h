@@ -489,6 +489,7 @@ typedef uint32_t osal_tick_t;
 
     /**
      * @brief Returns monotonic time in milliseconds since an arbitrary epoch.
+     * @pre The native monotonic time source has not been reset or adjusted.
      * @return Current monotonic time in milliseconds; the epoch is backend-defined.
      */
     int64_t osal_c_clock_monotonic_ms(void);
@@ -501,6 +502,7 @@ typedef uint32_t osal_tick_t;
 
     /**
      * @brief Returns the current OSAL tick count.
+     * @pre The native tick counter has not been reset or adjusted.
      * @return Current tick count in @c osal_tick_t units.
      */
     osal_tick_t osal_c_clock_ticks(void);

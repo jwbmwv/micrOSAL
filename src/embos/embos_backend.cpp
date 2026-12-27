@@ -1044,16 +1044,17 @@ extern "C"
                 return osal::error_code::timeout;
             }
             const OS_TASKEVENT missing = mask & ~now;
-            if (timeout == osal::WAIT_FOREVER)
-            {
-                (void)OS_EVENT_GetMaskBlocked(e, missing);
-                continue;
-            }
-            if (remaining.expired())
+            if (timeout != osal::WAIT_FOREVER && remaining.expired())
             {
                 return osal::error_code::timeout;
             }
-            (void)OS_EVENT_GetMaskTimed(e, missing, remaining.chunk());
+            const auto got = timeout == osal::WAIT_FOREVER ? OS_EVENT_GetMaskBlocked(e, missing)
+                                                           : OS_EVENT_GetMaskTimed(e, missing, remaining.chunk());
+            // A full match survives a competing clear. Never combine partial snapshots from different times.
+            if ((got & mask) == mask)
+            {
+                break;
+            }
         }
 
         if (actual != nullptr)

@@ -479,8 +479,8 @@ counter passes through unchanged. Native time-source resets or adjustments
 clocks or deadlines are in use; the extender handles only natural rollover
 and cannot reliably distinguish an adjustment from elapsed time.
 Tick-to-millisecond conversion uses
-`osal::detail::ticks_to_ms()`, which does not overflow 64 bits even when the
-native counter runs at CPU frequency.
+`osal::detail::ticks_to_ms()`, which rounds down to whole milliseconds and
+saturates at `INT64_MAX` rather than wrapping. A zero frequency means 1 kHz.
 
 The embOS monotonic clock is `OS_TIME_Get_us64()`, SEGGER's 64-bit timestamp.
 Zephyr (`k_uptime_get()`), VxWorks, QNX, NuttX, Linux, POSIX (and INTEGRITY and

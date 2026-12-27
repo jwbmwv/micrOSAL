@@ -71,15 +71,47 @@ private:
     std::atomic<std::uint32_t> half_periods_{0U};
 };
 
-/// @brief Converts @p ticks at @p tick_hz to milliseconds without overflowing the intermediate product.
+// The remainder is less than one second. Normal kernel rates need only one multiply and divide.
+[[nodiscard]] constexpr std::uint64_t tick_remainder_ms(std::uint64_t remainder, std::uint64_t tick_hz) noexcept
+{
+    if (remainder <= std::numeric_limits<std::uint64_t>::max() / 1'000U)
+    {
+        return remainder * 1'000U / tick_hz;
+    }
+
+    // Find the largest whole millisecond whose ceil(ms * tick_hz / 1000) fits.
+    // Splitting the frequency keeps both products in range without 128-bit arithmetic.
+    std::uint64_t low  = 0U;
+    std::uint64_t high = 1'000U;
+    while (low + 1U < high)
+    {
+        const auto mid       = (low + high) / 2U;
+        const auto threshold = (tick_hz / 1'000U) * mid + ((tick_hz % 1'000U) * mid + 999U) / 1'000U;
+        if (remainder >= threshold)
+        {
+            low = mid;
+        }
+        else
+        {
+            high = mid;
+        }
+    }
+    return low;
+}
+
+/// @brief Converts @p ticks at @p tick_hz to whole milliseconds, saturating at INT64_MAX.
 /// @details A @p tick_hz of 0 is treated as 1 kHz.
 [[nodiscard]] constexpr std::int64_t ticks_to_ms(std::uint64_t ticks, std::uint64_t tick_hz) noexcept
 {
-    if (tick_hz == 0U)
+    constexpr auto max_ms       = std::numeric_limits<std::int64_t>::max();
+    const auto     hz           = tick_hz == 0U ? 1'000U : tick_hz;
+    const auto     seconds      = ticks / hz;
+    const auto     remainder_ms = tick_remainder_ms(ticks % hz, hz);
+    if (seconds > (static_cast<std::uint64_t>(max_ms) - remainder_ms) / 1'000U)
     {
-        return static_cast<std::int64_t>(ticks);
+        return max_ms;
     }
-    return static_cast<std::int64_t>((ticks / tick_hz) * 1000U + ((ticks % tick_hz) * 1000U) / tick_hz);
+    return static_cast<std::int64_t>(seconds * 1'000U + remainder_ms);
 }
 
 // 2^56 ticks at 160 MHz: a naive ticks * 1000 would overflow 64 bits.
