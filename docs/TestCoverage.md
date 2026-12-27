@@ -61,6 +61,9 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
 
 ## Hosted regression checks
 
+- `test_clock` checks fixed-frequency and runtime-period conversions with
+  fractional rates, 16-bit saturation boundaries, maximum durations,
+  intermediate-product overflow and reverse-conversion saturation.
 - Linux/POSIX backend conformance and shared-emulation concurrency regressions
   exercise synchronization, timeout, and buffer contracts.
 - `test_backend_conformance` drives the shared `tick_extender` with fake 16-

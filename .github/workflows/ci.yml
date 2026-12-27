@@ -600,6 +600,23 @@ jobs:
             exit 1
           }
 
+      - name: "Build & run (native_sim clock and priority edge cases)"
+        if: matrix.runner == 'native'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          west build -b native_sim -d build-tick-rate \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
+               -DCONFIG_SYS_CLOCK_TICKS_PER_SEC=32768
+          timeout 60 ./build-tick-rate/zephyr/zephyr.exe
+          west build -b native_sim -d build-priorities \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
+               -DCONFIG_NUM_PREEMPT_PRIORITIES=15
+          timeout 60 ./build-priorities/zephyr/zephyr.exe
+
       # ---- SMP target (2 virtual CPUs) --------------------------------------
       - name: "Build & run (QEMU x86_64 SMP)"
         if: matrix.runner == 'qemu'

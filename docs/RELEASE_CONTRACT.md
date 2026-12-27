@@ -248,6 +248,12 @@ not fail CI. Adding this job is not itself a recorded successful C++26 run.
 
 ## Core Behavioral Contracts
 
+- OSAL monotonic clocks and deadlines require an unadjusted native time source.
+  Native counter resets or adjustments (such as `tx_time_set()` or
+  `OSTimeSet()`) are unsupported. Narrow-counter backends also require the
+  periodic reads documented in [backend integration](backend_integration.md).
+- Tick-to-millisecond conversion saturates at `milliseconds::max()`; duration
+  conversion reserves `WAIT_FOREVER` and saturates at the longest finite tick count.
 - Queues use value-copy semantics: a successful send stores a copy of the
   payload, not the caller's pointer. Ports must not round native word sizes past
   caller storage or mutate a queue when reporting unsupported peek.
@@ -438,13 +444,16 @@ the build exports the setting and the ABI guard rejects mismatches.
   bound fail explicitly.
 - embOS sets AND/OR event matching per object, so `wait_all` waits for any
   missing bit and re-checks until every requested bit is set or the timeout
-  expires. Reading `actual` and clearing on exit are separate calls, not one
-  atomic step.
+  expires. `actual` preserves the matched snapshot even if another task clears
+  bits before return. Matching and clearing on exit are separate calls, not
+  one atomic step.
 - embOS task notifications reserve one task-event bit on each micrOSAL thread
   (`OSAL_EMBOS_NOTIFY_EVENT`, default the top `OS_TASKEVENT` bit); do not use
   that bit for application task events on those threads. Tasks not created by
   micrOSAL cannot be notified (`invalid_argument`) or wait (`not_supported`).
   Value semantics match FreeRTOS (overwrite; every post wakes).
+- embOS sleeps and finite waits retain the full requested duration by splitting
+  intervals larger than the signed native `OS_TIME` limit into chunks.
 - Micrium/embOS queue waits and ChibiOS event waits poll once per native tick.
   Their byte-copy critical sections must be included in target interrupt
   latency budgeting; these are not hardware latency guarantees.

@@ -682,6 +682,7 @@ ZTEST(osal_thread, test_priority_round_trip_and_clamp)
     if (zmax <= 0)
     {
         ztest_test_skip();
+        return;
     }
 
     osal::semaphore ready{osal::semaphore_type::binary, 0U};

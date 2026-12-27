@@ -82,6 +82,62 @@ TEST_CASE("clock_utils::ms_to_ticks saturates before microsecond conversion over
     }
 }
 
+TEST_CASE("clock conversions preserve fractional fixed rates and saturate narrow ticks")
+{
+    using wide   = osal::detail::clock_tick_conversion<std::uint64_t, 32'768U>;
+    using narrow = osal::detail::clock_tick_conversion<std::uint16_t, 32'768U>;
+    CHECK(wide::ms_to_ticks(osal::milliseconds{-1}, 0U) == 0U);
+    CHECK(wide::ms_to_ticks(osal::milliseconds{0}, 0U) == 0U);
+    CHECK(wide::ms_to_ticks(osal::milliseconds{1}, 0U) == 33U);
+    CHECK(wide::ms_to_ticks(osal::milliseconds{30}, 0U) == 984U);
+    CHECK(wide::ticks_to_ms(49'152U, 0U) == osal::milliseconds{1500});
+    CHECK(wide::ticks_to_ms(std::numeric_limits<std::uint64_t>::max(), 0U).count() == 562'949'953'421'311'999LL);
+    CHECK(wide::ms_to_ticks(osal::milliseconds::max(), 0U) == std::numeric_limits<std::uint64_t>::max() - 1U);
+    CHECK(narrow::ms_to_ticks(osal::milliseconds{1999}, 0U) == 65'504U);
+    CHECK(narrow::ms_to_ticks(osal::milliseconds{2000}, 0U) == 65'534U);
+    CHECK(narrow::ms_to_ticks(osal::milliseconds::max(), 0U) == 65'534U);
+    CHECK(narrow::ticks_to_ms(65'535U, 0U) == osal::milliseconds{1999});
+}
+
+TEST_CASE("clock conversions at slow fixed rates saturate reverse conversion")
+{
+    using slow              = osal::detail::clock_tick_conversion<std::uint64_t, 1U>;
+    using hundred_hz        = osal::detail::clock_tick_conversion<std::uint64_t, 100U>;
+    using millisecond       = osal::detail::clock_tick_conversion<std::uint16_t, 1'000U>;
+    constexpr auto boundary = static_cast<std::uint64_t>(osal::milliseconds::max().count()) / 1'000U;
+    CHECK(slow::ms_to_ticks(osal::milliseconds{1}, 0U) == 1U);
+    CHECK(slow::ms_to_ticks(osal::milliseconds::max(), 0U) == boundary + 1U);
+    CHECK(slow::ticks_to_ms(boundary, 0U).count() == 9'223'372'036'854'775'000LL);
+    CHECK(slow::ticks_to_ms(boundary + 1U, 0U) == osal::milliseconds::max());
+    CHECK(hundred_hz::ms_to_ticks(osal::milliseconds::max(), 0U) == 922'337'203'685'477'581ULL);
+    CHECK(hundred_hz::ticks_to_ms(std::numeric_limits<std::uint64_t>::max(), 0U) == osal::milliseconds::max());
+    CHECK(millisecond::ms_to_ticks(osal::milliseconds{65'533}, 0U) == 65'533U);
+    CHECK(millisecond::ms_to_ticks(osal::milliseconds{65'534}, 0U) == 65'534U);
+    CHECK(millisecond::ms_to_ticks(osal::milliseconds{65'535}, 0U) == 65'534U);
+}
+
+TEST_CASE("clock conversions with runtime periods avoid intermediate and result overflow")
+{
+    using wide   = osal::detail::clock_tick_conversion<std::uint64_t, 0U>;
+    using narrow = osal::detail::clock_tick_conversion<std::uint16_t, 0U>;
+    CHECK(wide::ms_to_ticks(osal::milliseconds{1}, 1500U) == 1U);
+    CHECK(wide::ms_to_ticks(osal::milliseconds{3}, 1500U) == 2U);
+    CHECK(wide::ms_to_ticks(osal::milliseconds::max(), 1500U) == 6'148'914'691'236'517'205ULL);
+    CHECK(wide::ms_to_ticks(osal::milliseconds::max(), 1U) == std::numeric_limits<std::uint64_t>::max() - 1U);
+    CHECK(narrow::ms_to_ticks(osal::milliseconds{65}, 1U) == 65'000U);
+    CHECK(narrow::ms_to_ticks(osal::milliseconds{66}, 1U) == 65'534U);
+    CHECK(wide::ticks_to_ms(1ULL << 63U, 2U).count() == 18'446'744'073'709'551LL);
+    CHECK(wide::ticks_to_ms(std::numeric_limits<std::uint64_t>::max(), 1000U) == osal::milliseconds::max());
+    constexpr auto boundary = static_cast<std::uint64_t>(osal::milliseconds::max().count()) / 2U;
+    CHECK(wide::ticks_to_ms(boundary, 2000U) == osal::milliseconds::max() - osal::milliseconds{1});
+    CHECK(wide::ticks_to_ms(boundary + 1U, 2000U) == osal::milliseconds::max());
+    CHECK(wide::ticks_to_ms(std::numeric_limits<std::uint64_t>::max(), std::numeric_limits<std::uint32_t>::max()) ==
+          osal::milliseconds::max());
+    CHECK(narrow::ticks_to_ms(65'535U, 1500U) == osal::milliseconds{98'302});
+    CHECK(narrow::ms_to_ticks(osal::milliseconds{2}, 0U) == 2U);
+    CHECK(narrow::ticks_to_ms(2U, 0U) == osal::milliseconds::zero());
+}
+
 TEST_CASE("clock tick period is non-zero")
 {
     CHECK(osal_clock_tick_period_us() > 0);

@@ -474,9 +474,11 @@ wraps it samples, and the backends do not start a timer to sample for you:
 In each extended backend `osal_clock_monotonic_ms()`, `osal_clock_system_ms()`
 and `osal_clock_ticks()` share one extender, so any of them satisfies the
 requirement (embOS and NuttX: `osal_clock_ticks()` only). A 64-bit native
-counter passes through unchanged. Setting the kernel tick backwards
-(`tx_time_set()`, `OSTimeSet()`) is read as a forward wrap; forward jumps of
-less than a half wrap are fine. Tick-to-millisecond conversion uses
+counter passes through unchanged. Native time-source resets or adjustments
+(including `tx_time_set()` and `OSTimeSet()`) are unsupported while OSAL
+clocks or deadlines are in use; the extender handles only natural rollover
+and cannot reliably distinguish an adjustment from elapsed time.
+Tick-to-millisecond conversion uses
 `osal::detail::ticks_to_ms()`, which does not overflow 64 bits even when the
 native counter runs at CPU frequency.
 

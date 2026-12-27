@@ -66,6 +66,15 @@ target_include_directories(test_embos PRIVATE
 target_compile_definitions(test_embos PRIVATE OSAL_BACKEND_EMBOS OS_LIBMODE_${OSAL_EMBOS_LIBMODE})
 target_compile_options(test_embos PRIVATE -O1 -g -Wall -Wextra)
 target_link_options(test_embos PRIVATE "-T${CMAKE_CURRENT_LIST_DIR}/mps2_an385.ld" -Wl,--no-warn-rwx-segments)
+target_link_options(test_embos PRIVATE
+    "LINKER:--wrap=OS_TIME_GetTicks32"
+    "LINKER:--wrap=OS_TASK_Delay"
+    "LINKER:--wrap=OS_MUTEX_LockTimed"
+    "LINKER:--wrap=OS_SEMAPHORE_TakeTimed"
+    "LINKER:--wrap=OS_EVENT_GetMask"
+    "LINKER:--wrap=OS_EVENT_GetMaskTimed"
+    "LINKER:--wrap=OS_EVENT_GetMaskBlocked"
+    "LINKER:--wrap=OS_TASKEVENT_GetSingleTimed")
 target_link_libraries(test_embos PRIVATE "${embos_lib}")
 
 find_program(QEMU_SYSTEM_ARM qemu-system-arm)

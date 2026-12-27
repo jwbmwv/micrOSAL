@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /// @file main.cpp
-/// @brief embOS backend checks on QEMU mps2-an385: task notifications and thread lifecycle.
+/// @brief embOS backend checks on QEMU mps2-an385: waits, event flags, notifications and lifecycle.
 /// @details Prints "FAIL: ..." for each failed check and exits through semihosting (QEMU exit 0 = pass).
 #include "RTOS.h"
 #include "semihost.h"
@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 
 namespace
 {
@@ -40,6 +41,34 @@ volatile std::uint32_t*    nvic_iser0 = reinterpret_cast<volatile std::uint32_t*
 volatile std::uint32_t*    nvic_ispr0 = reinterpret_cast<volatile std::uint32_t*>(0xE000E200U);
 std::atomic<osal::thread*> isr_target{nullptr};
 
+struct simulated_timeout
+{
+    bool          active{false};
+    std::uint32_t now{0xFFFF'FFF0U};
+    std::uint64_t elapsed{0U};
+    unsigned      calls{0U};
+
+    void advance(OS_TIME ticks)
+    {
+        check(ticks > 0, "native timeout chunks remain positive");
+        now += static_cast<std::uint32_t>(ticks);
+        elapsed += static_cast<std::uint64_t>(ticks);
+        ++calls;
+    }
+};
+simulated_timeout simulated;
+OS_EVENT*         clear_after_match = nullptr;
+
+OS_TASKEVENT capture_match(OS_EVENT* event, OS_TASKEVENT got)
+{
+    if (event == clear_after_match && got != 0U)
+    {
+        clear_after_match = nullptr;
+        OS_EVENT_ResetMask(event, got);
+    }
+    return got;
+}
+
 void pend_irq0() noexcept
 {
     *nvic_ipr0  = 0xE0U;  // IRQ0 at the lowest priority, inside the embOS-managed range
@@ -47,6 +76,91 @@ void pend_irq0() noexcept
     *nvic_ispr0 = 1U;
 }
 }  // namespace
+
+extern "C"
+{
+    OS_I32       embos_real_ticks32(void) asm("__real_OS_TIME_GetTicks32");
+    void         embos_real_delay(OS_TIME) asm("__real_OS_TASK_Delay");
+    int          embos_real_mutex_wait(OS_MUTEX*, OS_TIME) asm("__real_OS_MUTEX_LockTimed");
+    OS_BOOL      embos_real_semaphore_wait(OS_SEMAPHORE*, OS_TIME) asm("__real_OS_SEMAPHORE_TakeTimed");
+    OS_TASKEVENT embos_real_event_get(OS_EVENT*, OS_TASKEVENT) asm("__real_OS_EVENT_GetMask");
+    OS_TASKEVENT embos_real_event_wait(OS_EVENT*, OS_TASKEVENT, OS_TIME) asm("__real_OS_EVENT_GetMaskTimed");
+    OS_TASKEVENT embos_real_event_block(OS_EVENT*, OS_TASKEVENT) asm("__real_OS_EVENT_GetMaskBlocked");
+    OS_TASKEVENT embos_real_notify_wait(OS_TASKEVENT, OS_TIME) asm("__real_OS_TASKEVENT_GetSingleTimed");
+    OS_I32       embos_wrap_ticks32(void) asm("__wrap_OS_TIME_GetTicks32");
+    void         embos_wrap_delay(OS_TIME) asm("__wrap_OS_TASK_Delay");
+    int          embos_wrap_mutex_wait(OS_MUTEX*, OS_TIME) asm("__wrap_OS_MUTEX_LockTimed");
+    OS_BOOL      embos_wrap_semaphore_wait(OS_SEMAPHORE*, OS_TIME) asm("__wrap_OS_SEMAPHORE_TakeTimed");
+    OS_TASKEVENT embos_wrap_event_get(OS_EVENT*, OS_TASKEVENT) asm("__wrap_OS_EVENT_GetMask");
+    OS_TASKEVENT embos_wrap_event_wait(OS_EVENT*, OS_TASKEVENT, OS_TIME) asm("__wrap_OS_EVENT_GetMaskTimed");
+    OS_TASKEVENT embos_wrap_event_block(OS_EVENT*, OS_TASKEVENT) asm("__wrap_OS_EVENT_GetMaskBlocked");
+    OS_TASKEVENT embos_wrap_notify_wait(OS_TASKEVENT, OS_TIME) asm("__wrap_OS_TASKEVENT_GetSingleTimed");
+
+    OS_I32 embos_wrap_ticks32(void)
+    {
+        return simulated.active ? static_cast<OS_I32>(simulated.now) : embos_real_ticks32();
+    }
+
+    void embos_wrap_delay(OS_TIME ticks)
+    {
+        if (simulated.active)
+        {
+            simulated.advance(ticks);
+            return;
+        }
+        embos_real_delay(ticks);
+    }
+
+    int embos_wrap_mutex_wait(OS_MUTEX* mutex, OS_TIME ticks)
+    {
+        if (simulated.active)
+        {
+            simulated.advance(ticks);
+            return 0;
+        }
+        return embos_real_mutex_wait(mutex, ticks);
+    }
+
+    OS_BOOL embos_wrap_semaphore_wait(OS_SEMAPHORE* sem, OS_TIME ticks)
+    {
+        if (simulated.active)
+        {
+            simulated.advance(ticks);
+            return 0;
+        }
+        return embos_real_semaphore_wait(sem, ticks);
+    }
+
+    OS_TASKEVENT embos_wrap_event_get(OS_EVENT* event, OS_TASKEVENT mask)
+    {
+        return capture_match(event, embos_real_event_get(event, mask));
+    }
+
+    OS_TASKEVENT embos_wrap_event_wait(OS_EVENT* event, OS_TASKEVENT mask, OS_TIME ticks)
+    {
+        if (simulated.active)
+        {
+            simulated.advance(ticks);
+            return 0U;
+        }
+        return capture_match(event, embos_real_event_wait(event, mask, ticks));
+    }
+
+    OS_TASKEVENT embos_wrap_event_block(OS_EVENT* event, OS_TASKEVENT mask)
+    {
+        return capture_match(event, embos_real_event_block(event, mask));
+    }
+
+    OS_TASKEVENT embos_wrap_notify_wait(OS_TASKEVENT mask, OS_TIME ticks)
+    {
+        if (simulated.active)
+        {
+            simulated.advance(ticks);
+            return 0U;
+        }
+        return embos_real_notify_wait(mask, ticks);
+    }
+}
 
 extern "C" void IRQ0_Handler(void)
 {
@@ -335,14 +449,156 @@ void test_blocking_primitives()
     }
 }
 
+void test_large_timeouts()
+{
+    constexpr osal::tick_t requested      = osal::WAIT_FOREVER - 1U;
+    const auto             verify_elapsed = []
+    {
+        simulated.active = false;
+        check(simulated.elapsed == requested && simulated.calls > 1U,
+              "finite waits retain the full duration across native timeout chunks and tick rollover");
+    };
+    osal::active_traits::semaphore_handle_t sem{};
+    check(osal_semaphore_create(&sem, 0U, 1U).ok(), "large-timeout semaphore created");
+    simulated        = {};
+    simulated.active = true;
+    check(osal_semaphore_take(&sem, requested) == osal::error_code::timeout, "large semaphore wait expires");
+    verify_elapsed();
+    check(osal_semaphore_destroy(&sem).ok(), "large-timeout semaphore destroyed");
+
+    osal::active_traits::mutex_handle_t mutex{};
+    check(osal_mutex_create(&mutex, false).ok(), "large-timeout mutex created");
+    simulated        = {};
+    simulated.active = true;
+    check(osal_mutex_lock(&mutex, requested) == osal::error_code::timeout, "large mutex wait expires");
+    verify_elapsed();
+    check(osal_mutex_destroy(&mutex).ok(), "large-timeout mutex destroyed");
+
+    lifecycle_probe p;
+    p.block = true;
+    osal::thread t;
+    start_lifecycle_worker(t, p);
+    simulated        = {};
+    simulated.active = true;
+    check(t.join_for(osal::milliseconds{requested}) == osal::error_code::timeout, "large join wait expires");
+    verify_elapsed();
+    p.release.give();
+    check(t.join().ok(), "a large timed-out join retains the live thread");
+
+    osal::active_traits::event_flags_handle_t event{};
+    check(osal_event_flags_create(&event).ok(), "large-timeout event created");
+    for (const bool all : {false, true})
+    {
+        simulated         = {};
+        simulated.active  = true;
+        const auto result = all ? osal_event_flags_wait_all(&event, 1U, nullptr, false, requested)
+                                : osal_event_flags_wait_any(&event, 1U, nullptr, false, requested);
+        check(result == osal::error_code::timeout, "large event wait expires");
+        verify_elapsed();
+    }
+    check(osal_event_flags_destroy(&event).ok(), "large-timeout event destroyed");
+
+    simulated        = {};
+    simulated.active = true;
+    check(osal_task_notify_wait(0U, 0U, nullptr, requested) == osal::error_code::timeout,
+          "large notification wait expires");
+    verify_elapsed();
+
+    constexpr std::uint32_t sleep_ms    = 30U * 24U * 60U * 60U * 1000U;
+    const OS_U64            sleep_ticks = OS_TIME_Convertms2Ticks(sleep_ms);
+    simulated                           = {};
+    simulated.active                    = true;
+    osal_thread_sleep_ms(sleep_ms);
+    simulated.active = false;
+    check(simulated.elapsed == sleep_ticks && simulated.calls > 1U, "a 30-day sleep is not capped at OS_TIME::max()");
+}
+
+void test_event_flags()
+{
+    osal::active_traits::event_flags_handle_t event{};
+    if (!osal_event_flags_create(&event).ok())
+    {
+        check(false, "event-flags group created");
+        return;
+    }
+    osal::event_bits_t actual = 0U;
+    check(osal_event_flags_wait_any(&event, 3U, &actual, false, osal::NO_WAIT) == osal::error_code::timeout,
+          "empty wait_any polls without a match");
+    check(osal_event_flags_wait_all(&event, 3U, &actual, false, osal::NO_WAIT) == osal::error_code::timeout,
+          "empty wait_all polls without a match");
+    check(osal_event_flags_set(&event, 5U).ok(), "initial and unrelated event bits set");
+    check(osal_event_flags_wait_any(&event, 3U, &actual, false, osal::NO_WAIT).ok() && actual == 1U,
+          "polling wait_any returns only matched bits");
+    const auto first_read  = osal_event_flags_get(&event);
+    const auto second_read = osal_event_flags_get(&event);
+    check(first_read == 5U && second_read == first_read, "manual-reset reads do not consume bits");
+    check(osal_event_flags_wait_all(&event, 3U, &actual, false, osal::NO_WAIT) == osal::error_code::timeout,
+          "wait_all requires every bit");
+    check(osal_event_flags_clear(&event, 1U).ok(), "initial matched bit cleared selectively");
+
+    for (const osal::tick_t timeout : {osal::tick_t{2000U}, osal::WAIT_FOREVER})
+    {
+        osal::thread        worker;
+        osal::thread_config cfg{};
+        cfg.entry = [](void* arg)
+        {
+            auto* e = static_cast<osal::active_traits::event_flags_handle_t*>(arg);
+            osal::this_thread::sleep_for(osal::milliseconds{20});
+            (void)osal_event_flags_set(e, 1U);
+            osal::this_thread::sleep_for(osal::milliseconds{20});
+            (void)osal_event_flags_set(e, 2U);
+        };
+        cfg.arg         = &event;
+        cfg.stack       = worker_stack;
+        cfg.stack_bytes = sizeof(worker_stack);
+        check(worker.create(cfg).ok(), "event setter created");
+        check(osal_event_flags_wait_any(&event, 3U, &actual, false, timeout).ok() && actual == 1U,
+              "timed and forever wait_any return the first arriving bit");
+        const auto start = osal::monotonic_clock::now();
+        check(osal_event_flags_wait_all(&event, 3U, &actual, false, timeout).ok() && actual == 3U,
+              "wait_all handles separately arriving bits");
+        check(elapsed_ms(start) >= 10, "wait_all blocks on missing bits instead of returning on a partial match");
+        check(worker.join().ok(), "event setter joined");
+        check(osal_event_flags_get(&event) == 7U, "successful non-clearing waits preserve all bits");
+        check(osal_event_flags_clear(&event, 1U).ok() && osal_event_flags_get(&event) == 6U, "clear is selective");
+        check(osal_event_flags_wait_all(&event, 2U, &actual, true, osal::NO_WAIT).ok() && actual == 2U &&
+                  osal_event_flags_get(&event) == 4U,
+              "clear_on_exit clears only matched bits");
+    }
+    const auto start = osal::monotonic_clock::now();
+    check(osal_event_flags_wait_all(&event, 3U, nullptr, false, 20U) == osal::error_code::timeout &&
+              elapsed_ms(start) >= 15,
+          "wait_all finite expiry honors its timeout when bits never arrive");
+
+    // Inject a competing clear after the native matched snapshot, before the backend can return it.
+    for (const bool all : {false, true})
+    {
+        for (const osal::tick_t timeout : {osal::NO_WAIT, osal::tick_t{20U}, osal::WAIT_FOREVER})
+        {
+            check(osal_event_flags_set(&event, 1U).ok(), "bit set for competing-clear check");
+            clear_after_match = static_cast<OS_EVENT*>(event.native);
+            actual            = 0U;
+            const auto result = all ? osal_event_flags_wait_all(&event, 1U, &actual, false, timeout)
+                                    : osal_event_flags_wait_any(&event, 1U, &actual, false, timeout);
+            check(result.ok() && actual == 1U && clear_after_match == nullptr,
+                  "successful waits retain the matched bits despite a competing clear");
+            clear_after_match = nullptr;
+            check(osal_event_flags_get(&event) == 4U, "the competing clear really removed the matched bit");
+        }
+    }
+    check(osal_event_flags_destroy(&event).ok(), "event-flags group destroyed");
+}
+
 void runner(void*)
 {
     test_blocking_primitives();
+    test_event_flags();
     osal_test::verify_task_notify_contract(check, worker_stack, sizeof(worker_stack));
     test_isr_notify();
     test_app_event_isolation();
     test_foreign_task();
     test_lifecycle();
+    test_large_timeouts();
 
     semihost_write("embOS harness: ");
     semihost_write_u32(checks - failures);

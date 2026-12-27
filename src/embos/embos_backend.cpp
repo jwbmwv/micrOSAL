@@ -237,24 +237,6 @@ constexpr OS_PRIO osal_to_embos_priority(osal::priority_t p) noexcept
 // embOS timed APIs accept 1..max(OS_TIME); larger values would wrap negative.
 constexpr OS_TIME embos_max_timeout = std::numeric_limits<OS_TIME>::max();
 
-// Callers handle WAIT_FOREVER (*Blocked APIs) and NO_WAIT (non-blocking APIs) before converting.
-constexpr OS_TIME to_embos_ticks(osal::tick_t t) noexcept
-{
-    if (t == osal::WAIT_FOREVER)
-    {
-        return embos_max_timeout;
-    }
-    if (t == osal::NO_WAIT)
-    {
-        return 1;
-    }
-    if (t > static_cast<osal::tick_t>(embos_max_timeout))
-    {
-        return embos_max_timeout;
-    }
-    return static_cast<OS_TIME>(t);  // NOLINT(bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions)
-}
-
 // ---------------------------------------------------------------------------
 // Timer callback
 // ---------------------------------------------------------------------------
@@ -285,6 +267,46 @@ osal::detail::tick_extender<std::uint32_t> embos_tick_clock;
 std::uint32_t embos_ticks32() noexcept
 {
     return static_cast<std::uint32_t>(OS_TIME_GetTicks32());
+}
+
+class embos_timeout
+{
+public:
+    explicit embos_timeout(osal::tick_t ticks) noexcept : remaining_{ticks}, last_{embos_ticks32()} {}
+
+    bool expired() noexcept
+    {
+        const std::uint32_t now     = embos_ticks32();
+        const std::uint32_t elapsed = now - last_;
+        last_                       = now;
+        remaining_ -= (elapsed < remaining_) ? elapsed : remaining_;
+        return remaining_ == 0U;
+    }
+
+    OS_TIME chunk() const noexcept
+    {
+        return remaining_ > static_cast<std::uint64_t>(embos_max_timeout) ? embos_max_timeout
+                                                                          : static_cast<OS_TIME>(remaining_);
+    }
+
+private:
+    std::uint64_t remaining_;
+    std::uint32_t last_;
+};
+
+// Native timeout expiry ends a chunk, not necessarily the full OSAL wait.
+template<typename Wait>
+bool embos_timed_wait(osal::tick_t ticks, Wait wait) noexcept
+{
+    embos_timeout timeout{ticks};
+    do
+    {
+        if (wait(timeout.chunk()) != 0)
+        {
+            return true;
+        }
+    } while (!timeout.expired());
+    return false;
 }
 
 }  // namespace
@@ -370,7 +392,8 @@ extern "C"
             OS_SEMAPHORE_TakeBlocked(done);
         }
         else if ((timeout_ticks == osal::NO_WAIT) ? (OS_SEMAPHORE_Take(done) == 0)
-                                                  : (OS_SEMAPHORE_TakeTimed(done, to_embos_ticks(timeout_ticks)) == 0))
+                                                  : !embos_timed_wait(timeout_ticks, [done](OS_TIME ticks)
+                                                                      { return OS_SEMAPHORE_TakeTimed(done, ticks); }))
         {
             return osal::error_code::timeout;
         }
@@ -426,8 +449,14 @@ extern "C"
 
     void osal_thread_sleep_ms(std::uint32_t ms) noexcept
     {
-        const OS_U64 ticks = OS_TIME_Convertms2Ticks(ms);
-        OS_TASK_Delay(ticks > static_cast<OS_U64>(embos_max_timeout) ? embos_max_timeout : static_cast<OS_TIME>(ticks));
+        OS_U64 ticks = OS_TIME_Convertms2Ticks(ms);
+        do
+        {
+            const OS_TIME chunk =
+                ticks > static_cast<OS_U64>(embos_max_timeout) ? embos_max_timeout : static_cast<OS_TIME>(ticks);
+            OS_TASK_Delay(chunk);
+            ticks -= static_cast<OS_U64>(chunk);
+        } while (ticks != 0U);
     }
 
     // ---------------------------------------------------------------------------
@@ -477,8 +506,9 @@ extern "C"
         {
             return (OS_MUTEX_Lock(m) != 0) ? osal::ok() : osal::error_code::would_block;
         }
-        const int r = OS_MUTEX_LockTimed(m, to_embos_ticks(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        return (r != 0) ? osal::ok() : osal::error_code::timeout;
+        return embos_timed_wait(timeout_ticks, [m](OS_TIME ticks) { return OS_MUTEX_LockTimed(m, ticks); })
+                   ? osal::ok()
+                   : osal::error_code::timeout;
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept
@@ -579,13 +609,13 @@ extern "C"
             }
             return (r != 0) ? osal::ok() : osal::error_code::would_block;
         }
-        const int r =
-            OS_SEMAPHORE_TakeTimed(s, to_embos_ticks(timeout_ticks));  // NOLINT(cppcoreguidelines-init-variables)
-        if (r != 0)
+        const bool taken =
+            embos_timed_wait(timeout_ticks, [s](OS_TIME ticks) { return OS_SEMAPHORE_TakeTimed(s, ticks); });
+        if (taken)
         {
             eos_sem_counts[s - eos_sems].count.fetch_sub(1U, std::memory_order_relaxed);
         }
-        return (r != 0) ? osal::ok() : osal::error_code::timeout;
+        return taken ? osal::ok() : osal::error_code::timeout;
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -641,8 +671,8 @@ extern "C"
         {
             return osal::error_code::invalid_argument;
         }
-        auto*               slot  = static_cast<eos_queue_slot*>(handle->native);
-        const std::uint32_t start = embos_ticks32();
+        auto*         slot = static_cast<eos_queue_slot*>(handle->native);
+        embos_timeout timeout{timeout_ticks};
         for (;;)
         {
             {
@@ -659,8 +689,7 @@ extern "C"
             {
                 return osal::error_code::would_block;
             }
-            if (timeout_ticks != osal::WAIT_FOREVER &&
-                static_cast<osal::tick_t>(embos_ticks32() - start) >= timeout_ticks)
+            if (timeout_ticks != osal::WAIT_FOREVER && timeout.expired())
             {
                 return osal::error_code::timeout;
             }
@@ -684,8 +713,8 @@ extern "C"
         {
             return osal::error_code::invalid_argument;
         }
-        auto*               slot  = static_cast<eos_queue_slot*>(handle->native);
-        const std::uint32_t start = embos_ticks32();
+        auto*         slot = static_cast<eos_queue_slot*>(handle->native);
+        embos_timeout timeout{timeout_ticks};
         for (;;)
         {
             {
@@ -702,8 +731,7 @@ extern "C"
             {
                 return osal::error_code::would_block;
             }
-            if (timeout_ticks != osal::WAIT_FOREVER &&
-                static_cast<osal::tick_t>(embos_ticks32() - start) >= timeout_ticks)
+            if (timeout_ticks != osal::WAIT_FOREVER && timeout.expired())
             {
                 return osal::error_code::timeout;
             }
@@ -954,9 +982,9 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*              e    = static_cast<OS_EVENT*>(handle->native);
-        const OS_TASKEVENT mask = static_cast<OS_TASKEVENT>(bits);
-        OS_TASKEVENT       got  = 0U;
+        auto*        e    = static_cast<OS_EVENT*>(handle->native);
+        const auto   mask = static_cast<OS_TASKEVENT>(bits);
+        OS_TASKEVENT got  = 0U;
 
         if (timeout == osal::NO_WAIT)
         {
@@ -968,7 +996,12 @@ extern "C"
         }
         else
         {
-            got = OS_EVENT_GetMaskTimed(e, mask, to_embos_ticks(timeout));
+            (void)embos_timed_wait(timeout,
+                                   [e, mask, &got](OS_TIME ticks)
+                                   {
+                                       got = OS_EVENT_GetMaskTimed(e, mask, ticks);
+                                       return got;
+                                   });
         }
 
         if (got == 0U)
@@ -977,7 +1010,7 @@ extern "C"
         }
         if (actual != nullptr)
         {
-            *actual = static_cast<osal::event_bits_t>(OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U)));
+            *actual = static_cast<osal::event_bits_t>(got);
         }
         if (clear_on_exit)
         {
@@ -995,9 +1028,9 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*               e     = static_cast<OS_EVENT*>(handle->native);
-        const OS_TASKEVENT  mask  = static_cast<OS_TASKEVENT>(bits);
-        const std::uint32_t start = embos_ticks32();  // unsigned so the elapsed difference survives a tick wrap
+        auto*         e    = static_cast<OS_EVENT*>(handle->native);
+        const auto    mask = static_cast<OS_TASKEVENT>(bits);
+        embos_timeout remaining{timeout};
 
         for (;;)
         {
@@ -1016,18 +1049,16 @@ extern "C"
                 (void)OS_EVENT_GetMaskBlocked(e, missing);
                 continue;
             }
-            const std::uint32_t elapsed = embos_ticks32() - start;
-            const auto          limit   = static_cast<std::uint32_t>(to_embos_ticks(timeout));
-            if (elapsed >= limit)
+            if (remaining.expired())
             {
                 return osal::error_code::timeout;
             }
-            (void)OS_EVENT_GetMaskTimed(e, missing, static_cast<OS_TIME>(limit - elapsed));
+            (void)OS_EVENT_GetMaskTimed(e, missing, remaining.chunk());
         }
 
         if (actual != nullptr)
         {
-            *actual = static_cast<osal::event_bits_t>(OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U)));
+            *actual = static_cast<osal::event_bits_t>(mask);
         }
         if (clear_on_exit)
         {
@@ -1167,9 +1198,19 @@ extern "C"
         OS_TASKEVENT got = 0U;
         if (timeout_ticks != osal::NO_WAIT)
         {
-            got = (timeout_ticks == osal::WAIT_FOREVER)
-                      ? OS_TASKEVENT_GetSingleBlocked(eos_notify_pending)
-                      : OS_TASKEVENT_GetSingleTimed(eos_notify_pending, to_embos_ticks(timeout_ticks));
+            if (timeout_ticks == osal::WAIT_FOREVER)
+            {
+                got = OS_TASKEVENT_GetSingleBlocked(eos_notify_pending);
+            }
+            else
+            {
+                (void)embos_timed_wait(timeout_ticks,
+                                       [&got](OS_TIME ticks)
+                                       {
+                                           got = OS_TASKEVENT_GetSingleTimed(eos_notify_pending, ticks);
+                                           return got;
+                                       });
+            }
         }
         eos_irq_guard guard;
         // GetSingle* already consumed the bit; ClearEx also folds in a notify posted since the wake.

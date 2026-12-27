@@ -10,8 +10,8 @@
 ///          The extended count is exact provided a read completes at least once in every
 ///          half period of the native counter, 2^(N-1) ticks for an N-bit counter, starting
 ///          from boot. A longer gap loses whole wraps and can make the count go backwards.
-///          Setting the kernel tick backwards is read as a forward wrap. A 64-bit counter
-///          passes through unchanged.
+///          Native clock resets or adjustments are unsupported; only natural counter
+///          rollover is extended. A 64-bit counter passes through unchanged.
 #pragma once
 
 #include <atomic>

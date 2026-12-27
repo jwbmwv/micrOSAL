@@ -173,6 +173,7 @@ struct monotonic_clock
     static constexpr bool is_steady = true;
 
     /// @brief Returns the current monotonic time.
+    /// @pre The backend's native time source has not been reset or adjusted.
     /// @return Current monotonic time_point in milliseconds.
     static time_point now() noexcept;
 };
