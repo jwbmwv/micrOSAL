@@ -9,14 +9,15 @@ separate validation on the deployed target.
 | --- | --- | --- | --- |
 | Linux, POSIX | pthread join, retry partial teardown | Watcher join | Linux 48/48 and POSIX 44/44, including native fault injection |
 | ThreadX | Wait for normal completion, drain worker | Generation check, retry while callback runs | 6.4.2 Linux/GNU simulation, 17/17 with each of the default and reduced queue pools |
-| FreeRTOS | Completion semaphore and parked task | Requires running scheduler and supported daemon context | v11 POSIX simulation, 76/76 in each of the static and dynamic profiles |
+| FreeRTOS | Completion semaphore and parked task | Requires running scheduler and supported daemon context | v11 POSIX simulation, 77/77 in each of the static and dynamic profiles |
 | Zephyr | Native join and queue drain | UP task context only | 4.4.2 native_sim UP, 129 passed and one expected skip |
 | Bare metal | Hosted scheduler only | Cooperative tick processing | 6/6 hosted tests and Cortex-M4 object and link checks |
 | RTEMS, INTEGRITY | Shared POSIX adapter | Watcher join | Host compilation only |
 | NuttX | pthread join, shared kernel queue | Synchronous work cancellation | sim/nsh, 35/35 tests |
 | QNX | pthread join and emulated queue | Watcher join | Source review only |
 | PX5 | Completion polling | Retained | Source review only |
-| Micrium, embOS | Reclaim parked task after entry returns | Retained | Source review only |
+| embOS | Reclaim parked task after entry returns | Retained | QEMU Cortex-M3 join and event tests, no timer qualification |
+| Micrium | Reclaim parked task after entry returns | Retained | Source review only |
 | ChibiOS | Requires wait-exit for join and worker creation | Retained | Source review only |
 | VxWorks | Requires taskWait | Retained | Source review only |
 | CMSIS-RTOS v1 | Join and work queue unavailable | Retained | Host and Cortex-M33 compile checks |

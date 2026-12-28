@@ -40,6 +40,7 @@ volatile std::uint32_t*    nvic_ipr0  = reinterpret_cast<volatile std::uint32_t*
 volatile std::uint32_t*    nvic_iser0 = reinterpret_cast<volatile std::uint32_t*>(0xE000E100U);
 volatile std::uint32_t*    nvic_ispr0 = reinterpret_cast<volatile std::uint32_t*>(0xE000E200U);
 std::atomic<osal::thread*> isr_target{nullptr};
+std::atomic<osal::active_traits::event_flags_handle_t*> isr_flags{nullptr};
 
 struct simulated_timeout
 {
@@ -169,6 +170,8 @@ extern "C" void IRQ0_Handler(void)
     {
         (void)t->notify_isr();
     }
+    if (auto* flags = isr_flags.load(std::memory_order_acquire))
+        (void)osal_event_flags_set_isr(flags, 2U);
     OS_INT_Leave();
 }
 
@@ -600,47 +603,65 @@ void test_wait_all_snapshots()
     struct probe
     {
         osal::active_traits::event_flags_handle_t& event;
+        osal::event_bits_t                         initial;
+        bool                                       from_isr;
         osal::semaphore                            finished{osal::semaphore_type::binary, 0U};
+        bool                                       cleared{false};
         bool                                       rescued{false};
     };
 
-    for (const osal::tick_t timeout : {osal::tick_t{100U}, osal::WAIT_FOREVER})
-    {
-        probe               p{event};
-        osal::thread        setter;
-        osal::thread_config cfg{};
-        cfg.entry = [](void* arg)
+    for (const auto initial : {0U, 1U})
+        for (const osal::tick_t timeout : {osal::tick_t{100U}, osal::WAIT_FOREVER})
         {
-            auto& ctx = *static_cast<probe*>(arg);
-            (void)osal_event_flags_set(&ctx.event, 3U);
-            // Bound a regression that blocks again after losing the first match.
-            if (!ctx.finished.take_for(osal::milliseconds{500}))
+            probe               p{event, initial, initial == 1U && timeout == osal::WAIT_FOREVER};
+            osal::thread        setter;
+            osal::thread_config cfg{};
+            cfg.entry = [](void* arg)
             {
-                ctx.rescued = true;
-                (void)osal_event_flags_set(&ctx.event, 3U);
+                auto& ctx = *static_cast<probe*>(arg);
+                // Let a competing waiter consume the newly posted bits before the runner resumes.
+                OS_TASK_EnterRegion();
+                const auto posted = 3U ^ ctx.initial;
+                if (ctx.from_isr)
+                {
+                    isr_flags.store(&ctx.event, std::memory_order_release);
+                    pend_irq0();
+                    isr_flags.store(nullptr, std::memory_order_release);
+                }
+                else
+                    (void)osal_event_flags_set(&ctx.event, posted);
+                osal::event_bits_t consumed{};
+                ctx.cleared = osal_event_flags_wait_any(&ctx.event, posted, &consumed, true, osal::NO_WAIT).ok() &&
+                              consumed == posted;
+                OS_TASK_LeaveRegion();
+                // Bound a regression that blocks again after losing the first match.
+                if (!ctx.finished.take_for(osal::milliseconds{500}))
+                {
+                    ctx.rescued = true;
+                    (void)osal_event_flags_set(&ctx.event, 3U);
+                }
+            };
+            cfg.arg         = &p;
+            cfg.stack       = worker_stack;
+            cfg.stack_bytes = sizeof(worker_stack);
+            cfg.priority    = osal::PRIORITY_NORMAL;
+            if (!setter.create(cfg).ok())
+            {
+                check(false, "wait_all snapshot setter created");
+                break;
             }
-        };
-        cfg.arg         = &p;
-        cfg.stack       = worker_stack;
-        cfg.stack_bytes = sizeof(worker_stack);
-        cfg.priority    = osal::PRIORITY_NORMAL;
-        if (!setter.create(cfg).ok())
-        {
-            check(false, "wait_all snapshot setter created");
-            break;
+            osal::event_bits_t actual = 0U;
+            check(osal_event_flags_get(&event) == 0U, "the lower-priority setter runs only once wait_all blocks");
+            if (initial != 0U)
+                check(osal_event_flags_set(&event, initial).ok(), "partial mask set before waiting");
+            const auto result = osal_event_flags_wait_all(&event, 3U, &actual, false, timeout);
+            p.finished.give();
+            check(setter.join().ok(), "wait_all snapshot setter joined");
+            check(result.ok() && actual == 3U && p.cleared && !p.rescued,
+                  "wait_all preserves a full timed or forever native match across a competing clear");
+            check(osal_event_flags_get(&event) == initial, "the competing clear removed only the newly posted bits");
+            (void)osal_event_flags_clear(&event, 3U);
         }
-        osal::event_bits_t actual = 0U;
-        check(osal_event_flags_get(&event) == 0U, "the lower-priority setter runs only once wait_all blocks");
-        clear_after_match = static_cast<OS_EVENT*>(event.native);
-        const auto result = osal_event_flags_wait_all(&event, 3U, &actual, false, timeout);
-        p.finished.give();
-        check(setter.join().ok(), "wait_all snapshot setter joined");
-        check(result.ok() && actual == 3U && clear_after_match == nullptr && !p.rescued,
-              "wait_all preserves a full timed or forever native match across a competing clear");
-        clear_after_match = nullptr;
-        check(osal_event_flags_get(&event) == 0U, "the competing clear removed the entire native match");
-        (void)osal_event_flags_clear(&event, 3U);
-    }
 
     // The runner sees bit 1 before blocking, but the setter clears it before posting bit 2.
     check(osal_event_flags_set(&event, 1U).ok(), "first partial snapshot posted");

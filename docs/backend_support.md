@@ -29,7 +29,7 @@ simulators are not physical hardware qualification.
 | NuttX (`sim/nsh`) | 2 — maintained integration | Simulator test application tracking upstream `main` | Record kernel and apps revisions; no deployed-board evidence |
 | Bare-metal; RTEMS; INTEGRITY | Integration | Hosted helper or POSIX-profile regression tests | Not target SDK or physical-device validation |
 | PX5; VxWorks; Micrium; ChibiOS; QNX; CMSIS-RTOS v1/v2 | Integration | Documented integration contracts | SDK/BSP-specific validation is not part of the current hosted release gate |
-| embOS 5.18.0 | Integration | Local QEMU `mps2-an385` harness (`tests/embos/`) against SEGGER's prebuilt libraries; not in CI | No board, ISR-latency or event-flag runtime evidence |
+| embOS 5.18.0 | Integration | Local QEMU `mps2-an385` harness (`tests/embos/`) against SEGGER's prebuilt libraries; not in CI | No board or ISR-latency measurements |
 
 Physical Cortex-M qualification is pending for both embedded Tier 1 profiles.
 
@@ -76,6 +76,7 @@ of 0 never woke the waiter. They now overwrite a per-thread word, marked
 pending by the reserved `OSAL_EMBOS_NOTIFY_EVENT` task-event bit (default: the
 top `OS_TASKEVENT` bit), matching FreeRTOS.
 
-embOS event flags still have no runtime test.
+The embOS QEMU harness exercises event flags with timed and indefinite
+waits, including competing clears after task and ISR posts.
 
 PX5, VxWorks and QNX were not compiled.

@@ -545,11 +545,13 @@ the build exports the setting and the ABI guard rejects mismatches.
   can be reduced at build time. Queues
   accept at most 16 native words per item; configurations exceeding either
   bound fail explicitly.
-- embOS sets AND/OR event matching per object, so `wait_all` waits for any
-  missing bit. A single poll or native wait must report the entire mask;
-  partial snapshots from different times are never combined. `actual` preserves
-  a complete match even if another task clears bits before return. Matching
-  and clearing on exit are separate calls, not one atomic step.
+- embOS `wait_all` registers a private manual-reset event on each blocked
+  caller's stack. Each post checks one snapshot against the registered masks
+  before a competing clear can run. All matching waiters retain the result.
+  Disjoint partial snapshots cannot satisfy a wait. Posting from a task or
+  ISR scans the blocked `wait_all` callers on that group with interrupts
+  masked. Budget for the maximum number of simultaneous waiters. Clearing
+  on exit is a separate operation.
 - embOS task notifications reserve one task-event bit on each micrOSAL thread
   (`OSAL_EMBOS_NOTIFY_EVENT`, default the top `OS_TASKEVENT` bit); do not use
   that bit for application task events on those threads. Tasks not created by

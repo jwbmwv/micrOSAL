@@ -664,11 +664,13 @@ jobs:
             modules/lib/microsal/tests/zephyr \
             -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
                -DCONFIG_SYS_CLOCK_TICKS_PER_SEC=32768
+          grep -Fxq "CONFIG_SYS_CLOCK_TICKS_PER_SEC=32768" build-tick-rate/zephyr/.config
           timeout 60 ./build-tick-rate/zephyr/zephyr.exe
           west build -b native_sim -d build-priorities \
             modules/lib/microsal/tests/zephyr \
             -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
                -DCONFIG_NUM_PREEMPT_PRIORITIES=15
+          grep -Fxq "CONFIG_NUM_PREEMPT_PRIORITIES=15" build-priorities/zephyr/.config
           timeout 60 ./build-priorities/zephyr/zephyr.exe
 
       # ---- SMP target (2 virtual CPUs) --------------------------------------

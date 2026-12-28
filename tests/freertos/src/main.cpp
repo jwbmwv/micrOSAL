@@ -23,6 +23,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
+#include "../../../src/freertos/tick_count.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
@@ -175,6 +176,23 @@ TEST_CASE("freertos/irq_mask_guard: nested scopes are safe")
 // --------------------------------------------------------------------------
 // Clock
 // --------------------------------------------------------------------------
+
+TEST_CASE("freertos/clock: 16-bit ticks and an 8-bit overflow counter extend across combined wraps")
+{
+    const auto sample = [](std::uint16_t tick, std::int8_t wraps, std::uint64_t previous)
+    { return osal::detail::freertos_ticks(tick, wraps, previous); };
+    auto now = sample(0xFFFFU, 127, 0U);
+    CHECK(now == 0x7FFFFFU);
+    now = sample(0U, -128, now);
+    CHECK(now == 0x800000U);
+    now = sample(0xFFFFU, -1, now);
+    CHECK(now == 0xFFFFFFU);
+    now = sample(0U, 0, now);
+    CHECK(now == 0x1000000U);
+    CHECK(sample(0U, 0, now) == now);
+    now = sample(0xFFFEU, -1, now);
+    CHECK(sample(1U, 0, now) == 0x2000001U);
+}
 
 TEST_CASE("freertos/clock: monotonic time continues across the kernel tick wrap")
 {

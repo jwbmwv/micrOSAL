@@ -7,7 +7,9 @@ thread join and timed join, and blocking versus polling semaphore and mutex
 waits.
 Native event checks cover manual reset, separately arriving bits, polling,
 finite and forever waits, selective clearing, competing clears after polling
-and blocking matches, and rejection of disjoint partial snapshots. Link-time
+and blocking matches, and rejection of disjoint partial snapshots. A separate
+waiter clears the posted bits before the blocked task resumes, including
+when a task or ISR completes a mask that was already partly set. Link-time
 native-call wrappers also simulate long waits and tick rollover, verifying
 full-duration semaphore, mutex, join, event and
 notification timeouts and a 30-day sleep without waiting in real time.

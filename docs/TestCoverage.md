@@ -179,14 +179,14 @@ diagnostics mode.
 | POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 44/44 with diagnostics OFF |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | Hosted regressions; production threads unsupported |
 | RTEMS / INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profiles | No native SDK validation |
-| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 76/76 each in static and dynamic allocation modes. Earlier `-m32` run passed 75/75; static target cross-build with Arm GNU 13.2.1, compile-only |
+| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 77/77 in each allocation mode, including simulated 24-bit combined rollover. Cortex-M4F builds with 16-bit and 32-bit ticks passed with Arm GNU 13.2.1, compile-only |
 | ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 17 focused cases / 1,086 assertions locally; CI job configured |
 | NuttX (main / sim:nsh) | NuttX builtin app | NuttX sim/nsh on x86-64 | 35/35 last recorded rerun |
-| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | v4.4.2 UP passed 129 with 1 expected skip. Earlier v3.7.0 and v4.5.0: 126 passed, 1 expected skip each |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | v3.7.0, v4.4.0 and v4.5.0 each passed 129 with one expected skip in both the 32,768 Hz and 15-priority profiles |
 | Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 126 passed, 1 expected skip; SDK 0.17.4 cross-compiler with TLS enabled |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | CI targets v3.7.0 LTS and v4.5.0; no physical-board result |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
-| embOS 5.18.0 (SEGGER CMSIS-embOS 1.1.1 pack) | CMake / CTest (`tests/embos/`, semihosting checks) | QEMU `mps2-an385` (Cortex-M3) | 170/170 checks in `DP`, including competing clears and simulated long waits. The earlier 79-check suite passed with all seven libraries (`XR`, `R`, `S`, `SP`, `D`, `DP`, `DT`). Local only, because the pack is under the SEGGER Friendly License — ❌ not on CI |
+| embOS 5.18.0 (SEGGER CMSIS-embOS 1.1.1 pack) | CMake / CTest (`tests/embos/`, semihosting checks) | QEMU `mps2-an385` (Cortex-M3) | 180/180 checks including partial-mask competing clears, ISR posts and simulated long waits in each of seven libraries (`XR`, `R`, `S`, `SP`, `D`, `DP`, `DT`). Local only, because the pack is under the SEGGER Friendly License — ❌ not on CI |
 | PX5 / VxWorks / Micrium / ChibiOS / CMSIS-RTOS{,2} / QNX | External SDK or BSP integration | External SDK, BSP, simulator, or non-hosted toolchain/environment required | ❌ Not on GitHub-hosted CI |
 
 Hosted bare-metal validation uses a test-only single-process helper that drives
@@ -480,8 +480,9 @@ high-resolution clock coverage, and native Zephyr bus-layer coverage.
 - **`native_sim`** (Zephyr **v3.7.0 LTS**) and **`native_sim/native`**
   (Zephyr **v4.5.0**) — isolated checkouts of both release tags are built with
   the host GCC 13.3 toolchain and C++20 locally.
-  Both CI versions also run separate blocking builds at 32,768 Hz and with
-  15 preemptive priorities, independently of the advisory Twister sweep.
+  Each native CI lane runs separate blocking builds at 32,768 Hz and with
+  15 preemptive priorities. CI verifies each generated `.config` before
+  execution, independently of the advisory Twister sweep.
   The single-CPU runs skip the test for unsupported timer reclamation.
 - **`qemu_x86_64`** (Zephyr **v4.5.0**, two-CPU SMP) — CI stops QEMU on the
   final ztest verdict. A failure or a missing verdict fails the job.

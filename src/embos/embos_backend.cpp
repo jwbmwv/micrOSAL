@@ -155,6 +155,15 @@ struct eos_timer_slot
 };
 eos_timer_slot eos_timers[OSAL_EMBOS_MAX_TIMERS];
 
+// Each blocked wait_all owns a private manual-reset event on its stack.
+// The IRQ guard serializes list access with both task and ISR posts.
+struct eos_all_waiter
+{
+    OS_TASKEVENT    mask;
+    eos_all_waiter* next{};
+    OS_EVENT        ready{};
+};
+eos_all_waiter*   eos_waiters[OSAL_EMBOS_MAX_EVENTS]{};
 OS_EVENT          eos_events[OSAL_EMBOS_MAX_EVENTS];
 std::atomic<bool> eos_event_used[OSAL_EMBOS_MAX_EVENTS];
 static_assert(std::atomic<bool>::is_always_lock_free);
@@ -957,7 +966,19 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        OS_EVENT_SetMask(static_cast<OS_EVENT*>(handle->native), static_cast<OS_TASKEVENT>(bits));
+        auto*         e = static_cast<OS_EVENT*>(handle->native);
+        eos_irq_guard guard;
+        OS_EVENT_SetMask(e, static_cast<OS_TASKEVENT>(bits));
+        auto* waiter = eos_waiters[e - eos_events];
+        if (waiter != nullptr)
+        {
+            const auto snapshot = OS_EVENT_GetMask(e, ~static_cast<OS_TASKEVENT>(0U));
+            for (; waiter != nullptr; waiter = waiter->next)
+            {
+                if ((snapshot & waiter->mask) == waiter->mask)
+                    OS_EVENT_SetMask(&waiter->ready, 1U);
+            }
+        }
         return osal::ok();
     }
 
@@ -1028,7 +1049,7 @@ extern "C"
         return osal::ok();
     }
 
-    // embOS mask mode (OR/AND) is per object, so wait_all waits for the missing bits in OR mode and re-checks.
+    // Native mask mode is shared by wait_any and wait_all. Latch complete snapshots independently.
     osal::result osal_event_flags_wait_all(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t bits,
                                            osal::event_bits_t* actual, bool clear_on_exit,
                                            osal::tick_t timeout) noexcept
@@ -1037,33 +1058,44 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*         e    = static_cast<OS_EVENT*>(handle->native);
-        const auto    mask = static_cast<OS_TASKEVENT>(bits);
-        embos_timeout remaining{timeout};
-
-        for (;;)
+        auto*      e    = static_cast<OS_EVENT*>(handle->native);
+        const auto mask = static_cast<OS_TASKEVENT>(bits);
+        if ((OS_EVENT_GetMask(e, mask) & mask) != mask)
         {
-            const OS_TASKEVENT now = OS_EVENT_GetMask(e, mask);
-            if ((now & mask) == mask)
-            {
-                break;
-            }
             if (timeout == osal::NO_WAIT)
-            {
                 return osal::error_code::timeout;
-            }
-            const OS_TASKEVENT missing = mask & ~now;
-            if (timeout != osal::WAIT_FOREVER && remaining.expired())
+
+            eos_all_waiter waiter{mask};
+            OS_EVENT_CreateEx(&waiter.ready, OS_EVENT_RESET_MODE_MANUAL);
+            auto& head = eos_waiters[e - eos_events];
+            bool  matched;
             {
+                eos_irq_guard guard;
+                // Recheck and register atomically so a post cannot slip between them.
+                matched = (OS_EVENT_GetMask(e, mask) & mask) == mask;
+                if (!matched)
+                {
+                    waiter.next = head;
+                    head        = &waiter;
+                }
+            }
+            if (!matched)
+            {
+                if (timeout == osal::WAIT_FOREVER)
+                    matched = OS_EVENT_GetMaskBlocked(&waiter.ready, 1U) != 0U;
+                else
+                    matched = embos_timed_wait(timeout, [&waiter](OS_TIME ticks)
+                                               { return OS_EVENT_GetMaskTimed(&waiter.ready, 1U, ticks); });
+
+                eos_irq_guard guard;
+                auto**        link = &head;
+                while (*link != &waiter)
+                    link = &(*link)->next;
+                *link = waiter.next;
+            }
+            OS_EVENT_Delete(&waiter.ready);
+            if (!matched)
                 return osal::error_code::timeout;
-            }
-            const auto got = timeout == osal::WAIT_FOREVER ? OS_EVENT_GetMaskBlocked(e, missing)
-                                                           : OS_EVENT_GetMaskTimed(e, missing, remaining.chunk());
-            // A full match survives a competing clear. Never combine partial snapshots from different times.
-            if ((got & mask) == mask)
-            {
-                break;
-            }
         }
 
         if (actual != nullptr)

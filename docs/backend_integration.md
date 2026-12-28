@@ -446,9 +446,14 @@ config MICRO_OSAL_BACKEND_MYNEWRTOS
 | `osal_clock_tick_period_us()`   | Returns microseconds per tick; used by `clock_utils::ms_to_ticks()`; `0` is treated as 1 ms per tick |
 
 The FreeRTOS backend extends `TickType_t` with the kernel tick-overflow count
-(sampled together by `vTaskSetTimeOutState()`), so its monotonic clock does not
-wrap after 2^32 ticks (about 49.7 days at 1 kHz). As with `xTaskGetTickCount()`,
-its clock functions are task-context only.
+sampled by `vTaskSetTimeOutState()`. When the two fields total fewer than
+64 bits, a task critical section serializes sampling and accumulation of
+the modular difference. For accurate elapsed time, call `osal_clock_ticks()`,
+`osal_clock_monotonic_ms()` or `osal_clock_system_ms()` at intervals shorter
+than one combined period, starting at boot. With 16-bit ticks and an 8-bit
+overflow count at 1 kHz, this means less than 16,777.216 seconds between
+reads (about 4.66 hours). Longer gaps can lose whole periods. Pairs of at
+least 64 bits need no periodic sampling. All three calls require task context.
 
 The ThreadX, PX5, Micrium, ChibiOS and CMSIS-RTOS v1/v2 clocks, and the
 `osal_clock_ticks()` of embOS and NuttX, extend their native counter to 64 bits

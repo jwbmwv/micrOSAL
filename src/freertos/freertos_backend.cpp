@@ -39,6 +39,8 @@
 #include "message_buffer.h"
 
 #include "../common/priority_mapping.hpp"
+#include "../common/tick_extender.hpp"
+#include "tick_count.hpp"
 
 #include <cassert>
 #include <atomic>
@@ -452,10 +454,19 @@ std::uint64_t extended_tick_count() noexcept
     else
     {
         TimeOut_t sample{};
+        if constexpr (sizeof(Tick) + sizeof(sample.xOverflowCount) < sizeof(std::uint64_t))
+        {
+            // Keep the kernel snapshot and epoch update in the same order across tasks.
+            static std::uint64_t previous{};
+            taskENTER_CRITICAL();
+            vTaskSetTimeOutState(&sample);
+            const auto now = osal::detail::freertos_ticks(sample.xTimeOnEntering, sample.xOverflowCount, previous);
+            previous       = now;
+            taskEXIT_CRITICAL();
+            return now;
+        }
         vTaskSetTimeOutState(&sample);
-        constexpr unsigned tick_bits = sizeof(Tick) * 8U;
-        return (static_cast<std::uint64_t>(static_cast<UBaseType_t>(sample.xOverflowCount)) << tick_bits) |
-               static_cast<std::uint64_t>(sample.xTimeOnEntering);
+        return osal::detail::freertos_ticks(sample.xTimeOnEntering, sample.xOverflowCount, 0U);
     }
 }
 }  // namespace
@@ -465,8 +476,7 @@ extern "C"
     // Scales the overflow-extended tick count by configTICK_RATE_HZ; task context only.
     std::int64_t osal_clock_monotonic_ms() noexcept
     {
-        const auto ticks = static_cast<std::int64_t>(extended_tick_count());
-        return (ticks * 1000LL) / static_cast<std::int64_t>(configTICK_RATE_HZ);
+        return osal::detail::ticks_to_ms(extended_tick_count(), configTICK_RATE_HZ);
     }
 
     // FreeRTOS has no real-time wall clock; delegates to osal_clock_monotonic_ms().
