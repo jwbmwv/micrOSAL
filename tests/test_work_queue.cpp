@@ -428,15 +428,18 @@ namespace
 thread_local std::atomic<bool>* flush_entered = nullptr;
 }
 
-extern "C" int __real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const timespec*);
-extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* cv, pthread_mutex_t* mutex, const timespec* deadline)
+extern "C" int fault_real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*,
+                                                 const timespec*) asm("__real_pthread_cond_timedwait");
+extern "C" int fault_wrap_pthread_cond_timedwait(pthread_cond_t* cv, pthread_mutex_t* mutex,
+                                                 const timespec* deadline) asm("__wrap_pthread_cond_timedwait");
+extern "C" int fault_wrap_pthread_cond_timedwait(pthread_cond_t* cv, pthread_mutex_t* mutex, const timespec* deadline)
 {
     // The queue mutex remains held until the native wait registers this caller.
     if (flush_entered != nullptr)
     {
         flush_entered->store(true);
     }
-    return __real_pthread_cond_timedwait(cv, mutex, deadline);
+    return fault_real_pthread_cond_timedwait(cv, mutex, deadline);
 }
 
 TEST_CASE("work_queue: zero waits preserve capacity and cancellation cannot strand a flush")
@@ -512,8 +515,9 @@ TEST_CASE("work_queue: zero waits preserve capacity and cancellation cannot stra
 #ifdef OSAL_TEST_FLUSH_WAIT
 static thread_local bool             fail_join_once;
 static thread_local osal::semaphore* release_on_join;
-extern "C" int                       __real_pthread_join(pthread_t, void**);
-extern "C" int                       __wrap_pthread_join(pthread_t id, void** result)
+extern "C" int                       fault_real_pthread_join(pthread_t, void**) asm("__real_pthread_join");
+extern "C" int                       fault_wrap_pthread_join(pthread_t id, void** result) asm("__wrap_pthread_join");
+extern "C" int                       fault_wrap_pthread_join(pthread_t id, void** result)
 {
     if (release_on_join)
     {
@@ -525,7 +529,7 @@ extern "C" int                       __wrap_pthread_join(pthread_t id, void** re
         fail_join_once = false;
         return EINVAL;
     }
-    return __real_pthread_join(id, result);
+    return fault_real_pthread_join(id, result);
 }
 
 TEST_CASE("shutdown retains a stopped worker after a native join failure")
@@ -578,17 +582,28 @@ TEST_CASE("worker cannot shut down or flush its own queue")
 #endif
 
 #ifdef OSAL_TEST_FLUSH_WAIT
+static bool fail_on_call(unsigned& remaining)
+{
+    if (remaining == 0U)
+        return false;
+    --remaining;
+    return remaining == 0U;
+}
+
 static thread_local unsigned fail_init_at;
 static thread_local unsigned fail_destroy_at;
-extern "C" int               __real_pthread_cond_init(pthread_cond_t*, const pthread_condattr_t*);
-extern "C" int               __real_pthread_cond_destroy(pthread_cond_t*);
-extern "C" int               __wrap_pthread_cond_init(pthread_cond_t* cv, const pthread_condattr_t* attr)
+extern "C" int fault_real_pthread_cond_init(pthread_cond_t*, const pthread_condattr_t*) asm("__real_pthread_cond_init");
+extern "C" int fault_real_pthread_cond_destroy(pthread_cond_t*) asm("__real_pthread_cond_destroy");
+extern "C" int fault_wrap_pthread_cond_init(pthread_cond_t*           cv,
+                                            const pthread_condattr_t* attr) asm("__wrap_pthread_cond_init");
+extern "C" int fault_wrap_pthread_cond_init(pthread_cond_t* cv, const pthread_condattr_t* attr)
 {
-    return fail_init_at && --fail_init_at == 0U ? ENOMEM : __real_pthread_cond_init(cv, attr);
+    return fail_on_call(fail_init_at) ? ENOMEM : fault_real_pthread_cond_init(cv, attr);
 }
-extern "C" int __wrap_pthread_cond_destroy(pthread_cond_t* cv)
+extern "C" int fault_wrap_pthread_cond_destroy(pthread_cond_t* cv) asm("__wrap_pthread_cond_destroy");
+extern "C" int fault_wrap_pthread_cond_destroy(pthread_cond_t* cv)
 {
-    return fail_destroy_at && --fail_destroy_at == 0U ? EBUSY : __real_pthread_cond_destroy(cv);
+    return fail_on_call(fail_destroy_at) ? EBUSY : fault_real_pthread_cond_destroy(cv);
 }
 
 TEST_CASE("queue lifecycle: unwind partial creation and retry partial cleanup")

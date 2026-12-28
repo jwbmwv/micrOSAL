@@ -383,11 +383,14 @@ thread_local int              sleep_calls      = -1;
 thread_local long             resumed_ns       = 0;
 }  // namespace
 
-extern "C" int __real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const timespec*);
-extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const timespec* deadline)
+extern "C" int fault_real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*,
+                                                 const timespec*) asm("__real_pthread_cond_timedwait");
+extern "C" int fault_wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
+                                                 const timespec* deadline) asm("__wrap_pthread_cond_timedwait");
+extern "C" int fault_wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const timespec* deadline)
 {
     if (wakeups < 0)
-        return __real_pthread_cond_timedwait(cond, mutex, deadline);
+        return fault_real_pthread_cond_timedwait(cond, mutex, deadline);
     queue_mutex = mutex;
     if (wakeups == 0)
         first_deadline = *deadline;
@@ -400,11 +403,12 @@ extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex
     return pthread_mutex_lock(mutex);
 }
 
-extern "C" int __real_nanosleep(const timespec*, timespec*);
-extern "C" int __wrap_nanosleep(const timespec* request, timespec* remaining)
+extern "C" int fault_real_nanosleep(const timespec*, timespec*) asm("__real_nanosleep");
+extern "C" int fault_wrap_nanosleep(const timespec* request, timespec* remaining) asm("__wrap_nanosleep");
+extern "C" int fault_wrap_nanosleep(const timespec* request, timespec* remaining)
 {
     if (sleep_calls < 0)
-        return __real_nanosleep(request, remaining);
+        return fault_real_nanosleep(request, remaining);
     if (++sleep_calls == 1)
     {
         if (remaining)

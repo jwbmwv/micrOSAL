@@ -278,11 +278,12 @@ TEST_CASE("owned receive reserves subscriber while waiting")
     CHECK_FALSE(signal.unsubscribe(id));
     // Reservation precedes queue entry. A nonblocking publish can encounter
     // the queue mutex during entry, in which case the producer retains its loan.
-    auto result = signal.publish_zero_copy(std::move(loan));
+    const auto try_publish = [&signal, &loan] { return signal.publish_zero_copy(std::move(loan)); };
+    auto       result      = try_publish();
     while (result.status == owned_topic::publish_status::full && std::chrono::steady_clock::now() < deadline)
     {
         std::this_thread::yield();
-        result = signal.publish_zero_copy(std::move(loan));
+        result = try_publish();
     }
     receiver.join();
     REQUIRE(result.status == owned_topic::publish_status::delivered);
