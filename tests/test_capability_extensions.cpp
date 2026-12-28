@@ -19,9 +19,9 @@ static_assert(osal::queue_element_for_backend<cmsis_item, osal::backend_cmsis_rt
 static_assert(!osal::queue_element_for_backend<std::uint64_t, osal::backend_cmsis_rtos>);
 static_assert(osal::queue_element_for_backend<threadx_item, osal::backend_threadx>);
 static_assert(!osal::queue_element_for_backend<oversized_threadx_item, osal::backend_threadx>);
-static_assert(!osal::capabilities<osal::backend_threadx>::can_reclaim_after_start);
+static_assert(osal::capabilities<osal::backend_threadx>::can_reclaim_after_start);
 static_assert(!osal::capabilities<osal::backend_px5>::can_reclaim_after_start);
-static_assert(!osal::delayable_work_backend<osal::backend_threadx>);
+static_assert(osal::delayable_work_backend<osal::backend_threadx>);
 static_assert(!osal::delayable_work_backend<osal::backend_px5>);
 static_assert(osal::delayable_work_backend<osal::backend_zephyr> ==
               osal::capabilities<osal::backend_zephyr>::can_reclaim_after_start);

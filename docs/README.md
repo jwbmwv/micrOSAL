@@ -12,6 +12,8 @@
   static analysis, documentation, and pull-request checks.
 - [Pre-merge checklist](CI_PREMERGE_CHECKLIST.md): exact CI validation commands.
 - [Test coverage](TestCoverage.md): validation scope.
+- [Timeout audit](timeout_audit.md) covers wait budgets and backend error differences.
+- [RAM measurements](memory_measurements.md) covers hosted and Cortex-M4 layouts.
 - [Scripts](../scripts/README.md): configuration and memory-reporting tools.
 
 ## API documentation

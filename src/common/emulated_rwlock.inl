@@ -18,6 +18,7 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
 
 #include <atomic>
 
@@ -41,32 +42,8 @@ struct emulated_rwlock_obj
     bool                                  writer_active;  ///< True while a writer holds the lock.
 };
 
-static emulated_rwlock_obj emu_rw_pool[OSAL_EMULATED_RWLOCK_POOL_SIZE];
-static std::atomic_bool    emu_rw_used[OSAL_EMULATED_RWLOCK_POOL_SIZE];
-
-static emulated_rwlock_obj* emu_rw_acquire() noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_RWLOCK_POOL_SIZE; ++i)
-    {
-        if (!emu_rw_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            return &emu_rw_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_rw_release(emulated_rwlock_obj* p) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_RWLOCK_POOL_SIZE; ++i)
-    {
-        if (&emu_rw_pool[i] == p)
-        {
-            emu_rw_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
-}
+static emulated_rwlock_obj        emu_rw_pool[OSAL_EMULATED_RWLOCK_POOL_SIZE];
+static emu_slot_pool<emu_rw_pool> emu_rw_slots;
 
 }  // anonymous namespace
 
@@ -81,7 +58,7 @@ osal::result osal_rwlock_create(osal::active_traits::rwlock_handle_t* handle) no
         return osal::error_code::invalid_argument;
     }
 
-    auto* rw = emu_rw_acquire();
+    auto* rw = emu_rw_slots.acquire();
     if (!rw)
     {
         return osal::error_code::out_of_resources;
@@ -92,14 +69,14 @@ osal::result osal_rwlock_create(osal::active_traits::rwlock_handle_t* handle) no
 
     if (!osal_mutex_create(&rw->guard, false).ok())
     {
-        emu_rw_release(rw);
+        emu_rw_slots.release(rw);
         return osal::error_code::out_of_resources;
     }
 
     if (!osal_condvar_create(&rw->cv).ok())
     {
-        osal_mutex_destroy(&rw->guard);
-        emu_rw_release(rw);
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&rw->guard));
+        emu_rw_slots.release(rw);
         return osal::error_code::out_of_resources;
     }
 
@@ -115,9 +92,21 @@ osal::result osal_rwlock_destroy(osal::active_traits::rwlock_handle_t* handle) n
     }
     auto* rw = static_cast<emulated_rwlock_obj*>(handle->native);
 
-    osal_condvar_destroy(&rw->cv);
-    osal_mutex_destroy(&rw->guard);
-    emu_rw_release(rw);
+    if (rw->cv.native)
+    {
+        if (const auto result = osal_condvar_destroy(&rw->cv); !result.ok())
+        {
+            return result;
+        }
+    }
+    if (rw->guard.native)
+    {
+        if (const auto result = osal_mutex_destroy(&rw->guard); !result.ok())
+        {
+            return result;
+        }
+    }
+    emu_rw_slots.release(rw);
     handle->native = nullptr;
     return osal::ok();
 }
@@ -131,47 +120,28 @@ osal::result osal_rwlock_read_lock(osal::active_traits::rwlock_handle_t* handle,
     }
     auto* rw = static_cast<emulated_rwlock_obj*>(handle->native);
 
-    osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER);
-
-    if (timeout_ticks == osal::WAIT_FOREVER)
+    const emu_deadline deadline{timeout_ticks};
+    if (const auto status = osal_mutex_lock(&rw->guard, timeout_ticks); !status.ok())
     {
-        while (rw->writer_active)
-        {
-            osal::result r = osal_condvar_wait(&rw->cv, &rw->guard, osal::WAIT_FOREVER);
-            if (!r.ok())
-            {
-                osal_mutex_unlock(&rw->guard);
-                return r;
-            }
-        }
+        return status;
     }
-    else
-    {
-        // Compute deadline for timed wait.
-        const osal::tick_t start = osal_clock_ticks();
+    const emu_scoped_unlock release{rw->guard};
 
-        while (rw->writer_active)
+    while (rw->writer_active)
+    {
+        const auto remaining = deadline.remaining();
+        if (remaining == osal::NO_WAIT)
         {
-            const osal::tick_t elapsed = osal_clock_ticks() - start;  // wrap-safe
-            if (elapsed >= timeout_ticks)
-            {
-                osal_mutex_unlock(&rw->guard);
-                return osal::error_code::timeout;
-            }
-            const osal::tick_t remaining = timeout_ticks - elapsed;
-            osal::result       r         = osal_condvar_wait(&rw->cv, &rw->guard, remaining);
-            if (!r.ok() && r != osal::error_code::timeout)
-            {
-                osal_mutex_unlock(&rw->guard);
-                return r;
-            }
-            // On timeout from condvar_wait, loop will re-check predicate and
-            // the outer deadline check will return timeout if appropriate.
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        const auto r = osal_condvar_wait(&rw->cv, &rw->guard, remaining);
+        if (!r.ok() && (timeout_ticks == osal::WAIT_FOREVER || r != osal::error_code::timeout))
+        {
+            return r;
         }
     }
 
     ++rw->reader_count;
-    osal_mutex_unlock(&rw->guard);
     return osal::ok();
 }
 
@@ -184,20 +154,26 @@ osal::result osal_rwlock_read_unlock(osal::active_traits::rwlock_handle_t* handl
     }
     auto* rw = static_cast<emulated_rwlock_obj*>(handle->native);
 
-    osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER);
+    osal::result notified = osal::ok();
+    if (const auto locked = osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
+    const emu_scoped_unlock release{rw->guard};
     if (rw->reader_count == 0U)
     {
-        osal_mutex_unlock(&rw->guard);
         return osal::error_code::invalid_argument;  // Not locked for reading.
     }
-    --rw->reader_count;
-    // If last reader, wake any waiting writer.
-    if (rw->reader_count == 0U)
+    // Waiters cannot recheck until guard release. Keep ownership on failure.
+    if (rw->reader_count == 1U)
     {
-        osal_condvar_notify_all(&rw->cv);
+        notified = osal_condvar_notify_all(&rw->cv);
     }
-    osal_mutex_unlock(&rw->guard);
-    return osal::ok();
+    if (notified.ok())
+    {
+        --rw->reader_count;
+    }
+    return notified;
 }
 
 osal::result osal_rwlock_write_lock(osal::active_traits::rwlock_handle_t* handle, osal::tick_t timeout_ticks) noexcept
@@ -208,44 +184,28 @@ osal::result osal_rwlock_write_lock(osal::active_traits::rwlock_handle_t* handle
     }
     auto* rw = static_cast<emulated_rwlock_obj*>(handle->native);
 
-    osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER);
-
-    if (timeout_ticks == osal::WAIT_FOREVER)
+    const emu_deadline deadline{timeout_ticks};
+    if (const auto status = osal_mutex_lock(&rw->guard, timeout_ticks); !status.ok())
     {
-        while (rw->writer_active || rw->reader_count > 0U)
-        {
-            osal::result r = osal_condvar_wait(&rw->cv, &rw->guard, osal::WAIT_FOREVER);
-            if (!r.ok())
-            {
-                osal_mutex_unlock(&rw->guard);
-                return r;
-            }
-        }
+        return status;
     }
-    else
-    {
-        const osal::tick_t start = osal_clock_ticks();
+    const emu_scoped_unlock release{rw->guard};
 
-        while (rw->writer_active || rw->reader_count > 0U)
+    while (rw->writer_active || rw->reader_count > 0U)
+    {
+        const auto remaining = deadline.remaining();
+        if (remaining == osal::NO_WAIT)
         {
-            const osal::tick_t elapsed = osal_clock_ticks() - start;  // wrap-safe
-            if (elapsed >= timeout_ticks)
-            {
-                osal_mutex_unlock(&rw->guard);
-                return osal::error_code::timeout;
-            }
-            const osal::tick_t remaining = timeout_ticks - elapsed;
-            osal::result       r         = osal_condvar_wait(&rw->cv, &rw->guard, remaining);
-            if (!r.ok() && r != osal::error_code::timeout)
-            {
-                osal_mutex_unlock(&rw->guard);
-                return r;
-            }
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        const auto r = osal_condvar_wait(&rw->cv, &rw->guard, remaining);
+        if (!r.ok() && (timeout_ticks == osal::WAIT_FOREVER || r != osal::error_code::timeout))
+        {
+            return r;
         }
     }
 
     rw->writer_active = true;
-    osal_mutex_unlock(&rw->guard);
     return osal::ok();
 }
 
@@ -257,14 +217,20 @@ osal::result osal_rwlock_write_unlock(osal::active_traits::rwlock_handle_t* hand
     }
     auto* rw = static_cast<emulated_rwlock_obj*>(handle->native);
 
-    osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER);
+    osal::result notified = osal::ok();
+    if (const auto locked = osal_mutex_lock(&rw->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
+    const emu_scoped_unlock release{rw->guard};
     if (!rw->writer_active)
     {
-        osal_mutex_unlock(&rw->guard);
         return osal::error_code::invalid_argument;  // Not locked for writing.
     }
-    rw->writer_active = false;
-    osal_condvar_notify_all(&rw->cv);
-    osal_mutex_unlock(&rw->guard);
-    return osal::ok();
+    notified = osal_condvar_notify_all(&rw->cv);
+    if (notified.ok())
+    {
+        rw->writer_active = false;
+    }
+    return notified;
 }

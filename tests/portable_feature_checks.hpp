@@ -27,6 +27,43 @@ namespace osal_test
 {
 
 template<typename Check>
+void verify_mutex_contention(Check check, void* stack, osal::stack_size_t bytes)
+{
+    struct probe
+    {
+        osal::mutex  mutex;
+        osal::result poll{};
+        osal::result timed{};
+    } state;
+    const auto held = state.mutex.checked_lock();
+    check(held.ok(), "owner locks mutex");
+    if (!held.ok())
+    {
+        return;
+    }
+    osal::thread_config cfg{};
+    cfg.stack       = stack;
+    cfg.stack_bytes = bytes;
+    cfg.arg         = &state;
+    cfg.entry       = [](void* arg)
+    {
+        auto& test = *static_cast<probe*>(arg);
+        test.poll  = test.mutex.checked_lock(osal::milliseconds{0});
+        test.timed = test.mutex.checked_lock(osal::milliseconds{10});
+    };
+    osal::thread worker;
+    const auto   created = worker.create(cfg);
+    check(created.ok(), "create mutex contender");
+    if (created.ok())
+    {
+        check(worker.join().ok(), "join mutex contender");
+        check(state.poll == osal::error_code::would_block, "mutex poll reports contention");
+        check(state.timed == osal::error_code::timeout, "finite mutex wait expires");
+    }
+    check(state.mutex.checked_unlock().ok(), "owner releases mutex");
+}
+
+template<typename Check>
 void verify_queue_and_semaphore_contracts(Check check)
 {
     using osal::error_code;
@@ -81,6 +118,10 @@ void verify_queue_and_semaphore_contracts(Check check)
     check(osal_c_queue_receive(&mailbox, &data, OSAL_NO_WAIT) == OSAL_OK && data == 42U, "C queue preserves copy");
     check(osal_c_queue_receive(&mailbox, &data, OSAL_NO_WAIT) == OSAL_WOULD_BLOCK, "empty C queue poll");
     check(osal_c_queue_receive(&mailbox, &data, ticks) == OSAL_TIMEOUT, "empty C queue finite wait");
+    data = 91U;
+    check(osal_c_queue_send(&mailbox, &data, OSAL_NO_WAIT) == OSAL_OK, "send recovers after expiry");
+    data = 0U;
+    check(osal_c_queue_receive(&mailbox, &data, ticks) == OSAL_OK && data == 91U, "receive recovers after expiry");
     check(osal_c_queue_destroy(&mailbox) == OSAL_OK, "C queue cleanup");
 }
 

@@ -21,6 +21,7 @@ void check_feature(bool condition, const char* description)
 TEST_CASE("FreeRTOS portable features: queue and semaphore contracts")
 {
     osal_test::verify_queue_and_semaphore_contracts(check_feature);
+    osal_test::verify_mutex_contention(check_feature, wake_stack, sizeof(wake_stack));
 }
 
 TEST_CASE("FreeRTOS portable features: notifications")

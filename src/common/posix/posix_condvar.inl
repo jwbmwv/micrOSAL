@@ -60,7 +60,14 @@ osal::result osal_condvar_destroy(osal::active_traits::condvar_handle_t* handle)
     {
         return osal::ok();
     }
-    pthread_cond_destroy(static_cast<pthread_cond_t*>(handle->native));
+    if (const int rc = pthread_cond_destroy(static_cast<pthread_cond_t*>(handle->native)); rc != 0)
+    {
+        if (rc == EBUSY)
+        {
+            return osal::error_code::would_block;
+        }
+        return rc == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
+    }
     delete static_cast<pthread_cond_t*>(handle->native);
     handle->native = nullptr;
     return osal::ok();
@@ -94,8 +101,12 @@ osal::result osal_condvar_notify_one(osal::active_traits::condvar_handle_t* hand
     {
         return osal::error_code::not_initialized;
     }
-    pthread_cond_signal(static_cast<pthread_cond_t*>(handle->native));
-    return osal::ok();
+    const int rc = pthread_cond_signal(static_cast<pthread_cond_t*>(handle->native));
+    if (rc == 0)
+    {
+        return osal::ok();
+    }
+    return rc == EAGAIN ? osal::error_code::out_of_resources : osal::error_code::unknown;
 }
 
 osal::result osal_condvar_notify_all(osal::active_traits::condvar_handle_t* handle) noexcept
@@ -104,6 +115,10 @@ osal::result osal_condvar_notify_all(osal::active_traits::condvar_handle_t* hand
     {
         return osal::error_code::not_initialized;
     }
-    pthread_cond_broadcast(static_cast<pthread_cond_t*>(handle->native));
-    return osal::ok();
+    const int rc = pthread_cond_broadcast(static_cast<pthread_cond_t*>(handle->native));
+    if (rc == 0)
+    {
+        return osal::ok();
+    }
+    return rc == EAGAIN ? osal::error_code::out_of_resources : osal::error_code::unknown;
 }

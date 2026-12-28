@@ -334,3 +334,146 @@ TEST_CASE("queue: snapshots are safe during concurrent mutation")
 
     REQUIRE(t.join().ok());
 }
+
+#if defined(OSAL_TEST_PTHREAD_TIMING)
+#include <cerrno>
+#include <pthread.h>
+#include <thread>
+#include "../src/common/pthread_queue_wait.hpp"
+
+TEST_CASE("ready finite queue transfers need no deadline or timed lock")
+{
+    struct
+    {
+        pthread_mutex_t mutex     = PTHREAD_MUTEX_INITIALIZER;
+        pthread_cond_t  not_empty = PTHREAD_COND_INITIALIZER;
+        pthread_cond_t  not_full  = PTHREAD_COND_INITIALIZER;
+        unsigned        count = 0, capacity = 1;
+    } q;
+    unsigned calls{};
+    auto     deadline = [&](osal::tick_t)
+    {
+        ++calls;
+        return timespec{};
+    };
+    auto lock = [&](pthread_mutex_t*, const timespec&, osal::tick_t)
+    {
+        ++calls;
+        return ETIMEDOUT;
+    };
+    for (bool sending : {true, false})
+    {
+        q.count = sending ? 0U : 1U;
+        REQUIRE(osal::detail::lock_ready_queue(q, sending, 50U, deadline, lock).ok());
+        REQUIRE(pthread_mutex_unlock(&q.mutex) == 0);
+    }
+    CHECK(calls == 0U);
+    CHECK(pthread_cond_destroy(&q.not_empty) == 0);
+    CHECK(pthread_cond_destroy(&q.not_full) == 0);
+    CHECK(pthread_mutex_destroy(&q.mutex) == 0);
+}
+
+namespace
+{
+thread_local int              wakeups = -1;
+thread_local timespec         first_deadline{};
+thread_local bool             deadline_changed = false;
+thread_local pthread_mutex_t* queue_mutex      = nullptr;
+thread_local int              sleep_calls      = -1;
+thread_local long             resumed_ns       = 0;
+}  // namespace
+
+extern "C" int __real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const timespec*);
+extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const timespec* deadline)
+{
+    if (wakeups < 0)
+        return __real_pthread_cond_timedwait(cond, mutex, deadline);
+    queue_mutex = mutex;
+    if (wakeups == 0)
+        first_deadline = *deadline;
+    else if (first_deadline.tv_sec != deadline->tv_sec || first_deadline.tv_nsec != deadline->tv_nsec)
+        deadline_changed = true;
+    if (++wakeups > 3)
+        return ETIMEDOUT;
+    pthread_mutex_unlock(mutex);
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    return pthread_mutex_lock(mutex);
+}
+
+extern "C" int __real_nanosleep(const timespec*, timespec*);
+extern "C" int __wrap_nanosleep(const timespec* request, timespec* remaining)
+{
+    if (sleep_calls < 0)
+        return __real_nanosleep(request, remaining);
+    if (++sleep_calls == 1)
+    {
+        if (remaining)
+            *remaining = timespec{0, 7000000};
+        errno = EINTR;
+        return -1;
+    }
+    resumed_ns = request->tv_nsec;
+    return 0;
+}
+
+TEST_CASE("thread: interrupted sleep resumes only the remaining duration")
+{
+    sleep_calls = 0;
+    osal::thread::sleep_for(osal::milliseconds{20});
+    CHECK(sleep_calls == 2);
+    CHECK(resumed_ns == 7000000);
+    sleep_calls = -1;
+}
+
+TEST_CASE("queue: spurious wakes preserve deadlines and contention respects polling and finite waits")
+{
+    osal::active_traits::queue_handle_t queue{};
+    int                                 storage{};
+    REQUIRE(osal_queue_create(&queue, &storage, sizeof(storage), 1U).ok());
+    int  value   = 1;
+    bool sending = false;
+    SUBCASE("full queue")
+    {
+        sending = true;
+    }
+    SUBCASE("empty queue")
+    {
+        sending = false;
+    }
+    const auto transfer = [&](bool send, osal::tick_t ticks)
+    { return send ? osal_queue_send(&queue, &value, ticks) : osal_queue_receive(&queue, &value, ticks); };
+    if (sending)
+        REQUIRE(transfer(true, osal::NO_WAIT).ok());
+    deadline_changed  = false;
+    queue_mutex       = nullptr;
+    wakeups           = 0;
+    const auto status = transfer(sending, 100U);
+    CHECK(wakeups == 4);
+    CHECK_FALSE(deadline_changed);
+    wakeups = -1;
+    CHECK(status == osal::error_code::timeout);
+    REQUIRE(queue_mutex != nullptr);
+
+    // Make the predicate true so only internal lock contention can prevent success.
+    REQUIRE(transfer(!sending, osal::NO_WAIT).ok());
+    REQUIRE(pthread_mutex_lock(queue_mutex) == 0);
+    osal::result                        poll{};
+    osal::result                        timed{};
+    std::chrono::steady_clock::duration elapsed{};
+    std::thread                         contender(
+        [&]
+        {
+            poll             = transfer(sending, osal::NO_WAIT);
+            const auto start = std::chrono::steady_clock::now();
+            timed            = transfer(sending, 5U);
+            elapsed          = std::chrono::steady_clock::now() - start;
+        });
+    contender.join();
+    pthread_mutex_unlock(queue_mutex);
+    CHECK(poll == osal::error_code::would_block);
+    CHECK(timed == osal::error_code::timeout);
+    CHECK(elapsed >= std::chrono::milliseconds{5});
+    CHECK(transfer(sending, osal::NO_WAIT).ok());
+    CHECK(osal_queue_destroy(&queue).ok());
+}
+#endif

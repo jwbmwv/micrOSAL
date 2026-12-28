@@ -345,17 +345,30 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout*/) noexcept
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return chThdGetSelfX() == static_cast<ch_thread_slot*>(h->native)->tp;
+    }
+
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
         auto* slot = static_cast<ch_thread_slot*>(handle->native);
 #if CH_CFG_USE_WAITEXIT == TRUE
         chThdWait(slot->tp);
 #else
-        chThdTerminate(slot->tp);
+        return osal::error_code::not_supported;
 #endif
         pool_release_by_used(ch_threads, slot);
         handle->native = nullptr;
@@ -461,13 +474,22 @@ extern "C"
             chMtxLock(m);
             return osal::ok();
         }
-        // ChibiOS mutexes don't have a timed lock in all configurations;
-        // try-lock is the only non-blocking option.
-        if (chMtxTryLock(m))
+        // ChibiOS lacks a portable timed lock. Retry once per tick with a
+        // single extended deadline so the native counter can wrap.
+        if (timeout_ticks == osal::NO_WAIT)
         {
-            return osal::ok();
+            return chMtxTryLock(m) ? osal::ok() : osal::error_code::would_block;
         }
-        return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+        const auto start = chibios_extended_ticks();
+        while (!chMtxTryLock(m))
+        {
+            if (chibios_extended_ticks() - start >= timeout_ticks)
+            {
+                return osal::error_code::timeout;
+            }
+            chThdSleep(1);
+        }
+        return osal::ok();
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept
@@ -570,7 +592,9 @@ extern "C"
         {
             return osal::ok();
         }
-        return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+        return r == MSG_TIMEOUT
+                   ? (timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout)
+                   : osal::error_code::unknown;
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -653,7 +677,9 @@ extern "C"
         const msg_t fetch_result = chMBFetchTimeout(&slot->free, &index_message, to_ch_ticks(timeout_ticks));
         if (fetch_result != MSG_OK)
         {
-            return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+            return fetch_result == MSG_TIMEOUT
+                       ? (timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout)
+                       : osal::error_code::unknown;
         }
         const std::size_t index = static_cast<std::size_t>(index_message);
         if (index >= slot->capacity)
@@ -718,7 +744,9 @@ extern "C"
         const msg_t fetch_result = chMBFetchTimeout(&slot->ready, &index_message, to_ch_ticks(timeout_ticks));
         if (fetch_result != MSG_OK)
         {
-            return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+            return fetch_result == MSG_TIMEOUT
+                       ? (timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout)
+                       : osal::error_code::unknown;
         }
         const std::size_t index = static_cast<std::size_t>(index_message);
         if (index >= slot->capacity)
@@ -1160,6 +1188,9 @@ extern "C"
     // Work queue (emulated — OSAL thread + mutex + semaphore + ring buffer)
     // ---------------------------------------------------------------------------
 
+#if CH_CFG_USE_WAITEXIT != TRUE
+#define OSAL_WQ_NO_JOIN
+#endif
 #include "../common/emulated_work_queue.inl"
 
     // ---------------------------------------------------------------------------

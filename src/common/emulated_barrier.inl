@@ -12,6 +12,7 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
 
 #include <osal/detail/atomic_compat.hpp>
 
@@ -32,32 +33,8 @@ struct emulated_barrier_obj
     unsigned                              generation;
 };
 
-static emulated_barrier_obj emu_barrier_pool[OSAL_EMULATED_BARRIER_POOL_SIZE];
-static std::atomic_bool     emu_barrier_used[OSAL_EMULATED_BARRIER_POOL_SIZE];
-
-static emulated_barrier_obj* emu_barrier_acquire() noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_BARRIER_POOL_SIZE; ++i)
-    {
-        if (!emu_barrier_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            return &emu_barrier_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_barrier_release(emulated_barrier_obj* barrier) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_BARRIER_POOL_SIZE; ++i)
-    {
-        if (&emu_barrier_pool[i] == barrier)
-        {
-            emu_barrier_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
-}
+static emulated_barrier_obj            emu_barrier_pool[OSAL_EMULATED_BARRIER_POOL_SIZE];
+static emu_slot_pool<emu_barrier_pool> emu_barrier_slots;
 
 }  // namespace
 
@@ -72,7 +49,7 @@ osal::result osal_barrier_create(osal::active_traits::barrier_handle_t* handle, 
         return osal::error_code::invalid_argument;
     }
 
-    auto* barrier = emu_barrier_acquire();
+    auto* barrier = emu_barrier_slots.acquire();
     if (!barrier)
     {
         handle->native = nullptr;
@@ -85,15 +62,15 @@ osal::result osal_barrier_create(osal::active_traits::barrier_handle_t* handle, 
 
     if (!osal_mutex_create(&barrier->guard, false).ok())
     {
-        emu_barrier_release(barrier);
+        emu_barrier_slots.release(barrier);
         handle->native = nullptr;
         return osal::error_code::out_of_resources;
     }
 
     if (!osal_condvar_create(&barrier->cv).ok())
     {
-        osal_mutex_destroy(&barrier->guard);
-        emu_barrier_release(barrier);
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&barrier->guard));
+        emu_barrier_slots.release(barrier);
         handle->native = nullptr;
         return osal::error_code::out_of_resources;
     }
@@ -110,9 +87,21 @@ osal::result osal_barrier_destroy(osal::active_traits::barrier_handle_t* handle)
     }
 
     auto* barrier = static_cast<emulated_barrier_obj*>(handle->native);
-    osal_condvar_destroy(&barrier->cv);
-    osal_mutex_destroy(&barrier->guard);
-    emu_barrier_release(barrier);
+    if (barrier->cv.native)
+    {
+        if (const auto result = osal_condvar_destroy(&barrier->cv); !result.ok())
+        {
+            return result;
+        }
+    }
+    if (barrier->guard.native)
+    {
+        if (const auto result = osal_mutex_destroy(&barrier->guard); !result.ok())
+        {
+            return result;
+        }
+    }
+    emu_barrier_slots.release(barrier);
     handle->native = nullptr;
     return osal::ok();
 }
@@ -131,16 +120,24 @@ osal::result osal_barrier_wait(osal::active_traits::barrier_handle_t* handle) no
         return r;
     }
 
-    const unsigned generation = barrier->generation;
+    const emu_scoped_unlock release{barrier->guard};
+    const unsigned          generation = barrier->generation;
     ++barrier->arrived;
 
     if (barrier->arrived == barrier->threshold)
     {
-        barrier->arrived = 0U;
-        ++barrier->generation;
-        (void)osal_condvar_notify_all(&barrier->cv);
-        (void)osal_mutex_unlock(&barrier->guard);
-        return osal::error_code::barrier_serial;
+        r = osal_condvar_notify_all(&barrier->cv);
+        if (r.ok())
+        {
+            barrier->arrived = 0U;
+            ++barrier->generation;
+        }
+        else
+        {
+            // Already notified peers recheck the unchanged generation.
+            --barrier->arrived;
+        }
+        return r.ok() ? osal::result{osal::error_code::barrier_serial} : r;
     }
 
     while (generation == barrier->generation)
@@ -148,11 +145,13 @@ osal::result osal_barrier_wait(osal::active_traits::barrier_handle_t* handle) no
         r = osal_condvar_wait(&barrier->cv, &barrier->guard, osal::WAIT_FOREVER);
         if (!r.ok())
         {
-            (void)osal_mutex_unlock(&barrier->guard);
+            if (generation == barrier->generation)
+            {
+                --barrier->arrived;
+            }
             return r;
         }
     }
 
-    (void)osal_mutex_unlock(&barrier->guard);
     return osal::ok();
 }

@@ -155,13 +155,14 @@ struct capability_extensions<backend_zephyr> : default_capability_extensions
 template<>
 struct capability_extensions<backend_threadx> : default_capability_extensions
 {
-    static constexpr bool        can_reclaim_after_start = false;
+    static constexpr bool        can_reclaim_after_start = true;
     static constexpr std::size_t queue_max_item_bytes    = 16U * sizeof(std::uint32_t);
 };
 
 template<>
 struct capability_extensions<backend_px5> : capability_extensions<backend_threadx>
 {
+    static constexpr bool can_reclaim_after_start = false;
 };
 
 template<>
@@ -174,6 +175,7 @@ struct capability_extensions<backend_vxworks> : default_capability_extensions
 template<>
 struct capability_extensions<backend_nuttx> : capability_extensions<backend_vxworks>
 {
+    static constexpr bool can_reclaim_after_start = true;
 };
 
 template<>
@@ -1068,9 +1070,9 @@ struct capabilities<backend_nuttx> : detail::capability_extensions<backend_nuttx
     static constexpr bool has_isr_event_flags            = false;
     static constexpr bool has_timed_event_flags          = true;
     static constexpr bool has_wait_set                   = false;
-    static constexpr bool has_native_condvar             = true;  // pthread_cond_t
-    static constexpr bool has_native_work_queue          = true;  // work_queue() LPWORK/HPWORK
-    static constexpr bool has_isr_work_queue_submit      = true;  // work_queue() is ISR-safe
+    static constexpr bool has_native_condvar             = true;   // pthread_cond_t
+    static constexpr bool has_native_work_queue          = true;   // work_queue() LPWORK/HPWORK
+    static constexpr bool has_isr_work_queue_submit      = false;  // slot bookkeeping uses a mutex
     static constexpr bool has_native_memory_pool         = false;
     static constexpr bool has_native_stream_buffer       = false;
     static constexpr bool has_isr_stream_buffer          = false;

@@ -344,3 +344,4 @@ TEST_CASE("backend conformance: tick conversion keeps fractional milliseconds ex
     CHECK(ticks_to_ms(max - 1U, max) == 999);
     CHECK(ticks_to_ms(max, max / 2U + 1U) == 1'999);
 }
+#include "lifecycle_checks.hpp"

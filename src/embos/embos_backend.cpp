@@ -374,11 +374,20 @@ extern "C"
         return osal::ok();
     }
 
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return OS_TASK_GetID() == h->native;
+    }
+
     osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout_ticks) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
         }
         auto*             t     = static_cast<OS_TASK*>(handle->native);
         const std::size_t index = eos_task_index(t);

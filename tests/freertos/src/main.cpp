@@ -1713,3 +1713,4 @@ TEST_CASE("freertos/memory_pool: exhaustion returns nullptr on try_allocate")
     (void)pool.deallocate(p1);
     (void)pool.deallocate(p2);
 }
+#include "../../lifecycle_checks.hpp"

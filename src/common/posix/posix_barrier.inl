@@ -50,7 +50,14 @@ osal::result osal_barrier_destroy(osal::active_traits::barrier_handle_t* handle)
     {
         return osal::ok();
     }
-    pthread_barrier_destroy(static_cast<pthread_barrier_t*>(handle->native));
+    if (const int rc = pthread_barrier_destroy(static_cast<pthread_barrier_t*>(handle->native)); rc != 0)
+    {
+        if (rc == EBUSY)
+        {
+            return osal::error_code::would_block;
+        }
+        return rc == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
+    }
     delete static_cast<pthread_barrier_t*>(handle->native);
     handle->native = nullptr;
     return osal::ok();

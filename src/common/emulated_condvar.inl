@@ -8,7 +8,7 @@
 ///
 ///          The implementation follows Birrell's pattern with a bounded waiter
 ///          array.  Each waiting thread gets a binary semaphore slot.  notify_one
-///          wakes the oldest waiter; notify_all wakes all.
+///          wakes one waiter; notify_all wakes all.
 ///
 ///          Prerequisites at the point of inclusion:
 ///          - <osal/osal.hpp> already included with the correct OSAL_BACKEND_*
@@ -17,6 +17,7 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
 
 #include <atomic>
 
@@ -49,37 +50,12 @@ struct emulated_condvar_waiter
 struct emulated_condvar_obj
 {
     emulated_condvar_waiter             waiters[OSAL_CONDVAR_MAX_WAITERS];
-    osal::active_traits::mutex_handle_t guard;           ///< Protects the waiter array.
-    std::size_t                         n_waiters;       ///< Number of active waiters.
-    bool                                pool_allocated;  ///< True if allocated from static pool.
+    osal::active_traits::mutex_handle_t guard;      ///< Protects the waiter array.
+    std::size_t                         n_waiters;  ///< Number of active waiters.
 };
 
-static emulated_condvar_obj emu_cv_pool[OSAL_EMULATED_CONDVAR_POOL_SIZE];
-static std::atomic_bool     emu_cv_used[OSAL_EMULATED_CONDVAR_POOL_SIZE];
-
-static emulated_condvar_obj* emu_cv_acquire() noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_CONDVAR_POOL_SIZE; ++i)
-    {
-        if (!emu_cv_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            return &emu_cv_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_cv_release(emulated_condvar_obj* p) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_CONDVAR_POOL_SIZE; ++i)
-    {
-        if (&emu_cv_pool[i] == p)
-        {
-            emu_cv_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
-}
+static emulated_condvar_obj       emu_cv_pool[OSAL_EMULATED_CONDVAR_POOL_SIZE];
+static emu_slot_pool<emu_cv_pool> emu_cv_slots;
 
 }  // anonymous namespace
 
@@ -92,14 +68,13 @@ osal::result osal_condvar_create(osal::active_traits::condvar_handle_t* handle) 
         return osal::error_code::invalid_argument;
     }
 
-    auto* cv = emu_cv_acquire();
+    auto* cv = emu_cv_slots.acquire();
     if (!cv)
     {
         return osal::error_code::out_of_resources;
     }
 
-    cv->n_waiters      = 0U;
-    cv->pool_allocated = true;
+    cv->n_waiters = 0U;
     for (auto& w : cv->waiters)
     {
         w.in_use    = false;
@@ -109,7 +84,7 @@ osal::result osal_condvar_create(osal::active_traits::condvar_handle_t* handle) 
     // Create the internal guard mutex (non-recursive).
     if (!osal_mutex_create(&cv->guard, false).ok())
     {
-        emu_cv_release(cv);
+        emu_cv_slots.release(cv);
         return osal::error_code::out_of_resources;
     }
 
@@ -122,10 +97,11 @@ osal::result osal_condvar_create(osal::active_traits::condvar_handle_t* handle) 
             // Cleanup already-created semaphores (those created before this failure).
             for (std::size_t i = 0; i < created_count; ++i)
             {
-                osal_semaphore_destroy(&cv->waiters[i].sem);
+                osal::detail::report_unchecked_failure("creation rollback",
+                                                       osal_semaphore_destroy(&cv->waiters[i].sem));
             }
-            osal_mutex_destroy(&cv->guard);
-            emu_cv_release(cv);
+            osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&cv->guard));
+            emu_cv_slots.release(cv);
             return osal::error_code::out_of_resources;
         }
         ++created_count;
@@ -145,10 +121,22 @@ osal::result osal_condvar_destroy(osal::active_traits::condvar_handle_t* handle)
 
     for (auto& w : cv->waiters)
     {
-        osal_semaphore_destroy(&w.sem);
+        if (w.sem.native)
+        {
+            if (const auto result = osal_semaphore_destroy(&w.sem); !result.ok())
+            {
+                return result;
+            }
+        }
     }
-    osal_mutex_destroy(&cv->guard);
-    emu_cv_release(cv);
+    if (cv->guard.native)
+    {
+        if (const auto result = osal_mutex_destroy(&cv->guard); !result.ok())
+        {
+            return result;
+        }
+    }
+    emu_cv_slots.release(cv);
     handle->native = nullptr;
     return osal::ok();
 }
@@ -166,14 +154,23 @@ osal::result osal_condvar_wait(osal::active_traits::condvar_handle_t* handle,
     auto* cv = static_cast<emulated_condvar_obj*>(handle->native);
 
     // Acquire the internal guard to find a free waiter slot.
-    osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER);
+    const emu_deadline deadline{timeout};
+    if (const auto locked = osal_mutex_lock(&cv->guard, timeout); !locked.ok())
+    {
+        return locked;
+    }
 
     emulated_condvar_waiter* my_slot = nullptr;
     for (auto& w : cv->waiters)
     {
         if (!w.in_use)
         {
-            (void)osal_semaphore_try_take(&w.sem);
+            if (const auto drained = osal_semaphore_try_take(&w.sem);
+                !drained.ok() && drained != osal::error_code::would_block && drained != osal::error_code::timeout)
+            {
+                osal::detail::require_ownership(osal_mutex_unlock(&cv->guard));
+                return drained;
+            }
             w.in_use    = true;
             w.signalled = false;
             my_slot     = &w;
@@ -183,31 +180,42 @@ osal::result osal_condvar_wait(osal::active_traits::condvar_handle_t* handle,
 
     if (!my_slot)
     {
-        osal_mutex_unlock(&cv->guard);
+        osal::detail::require_ownership(osal_mutex_unlock(&cv->guard));
         return osal::error_code::out_of_resources;  // Too many concurrent waiters.
     }
 
+    // Keep the slot private until the caller's mutex is released.
+    if (const auto released = osal_mutex_unlock(mutex); !released.ok())
+    {
+        my_slot->in_use = false;
+        osal::detail::require_ownership(osal_mutex_unlock(&cv->guard));
+        return released;
+    }
     ++cv->n_waiters;
-    osal_mutex_unlock(&cv->guard);
+    osal::detail::require_ownership(osal_mutex_unlock(&cv->guard));
 
-    // Atomically: release the caller's mutex, then block on our semaphore.
-    osal_mutex_unlock(mutex);
-
-    osal::result r = osal_semaphore_take(&my_slot->sem, timeout);
+    const auto   remaining = deadline.remaining();
+    osal::result r         = osal_semaphore_take(&my_slot->sem, remaining);
+    if (timeout != osal::NO_WAIT && remaining == osal::NO_WAIT && r == osal::error_code::would_block)
+    {
+        r = osal::error_code::timeout;
+    }
 
     // Re-acquire the caller's mutex before returning.
-    osal_mutex_lock(mutex, osal::WAIT_FOREVER);
+    osal::detail::require_sync("condition caller relock",
+                               [&]() noexcept { return osal_mutex_lock(mutex, osal::WAIT_FOREVER); });
 
     // Release the waiter slot.
-    osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER);
+    osal::detail::require_sync("condition waiter cleanup",
+                               [&]() noexcept { return osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER); });
     my_slot->in_use = false;
     --cv->n_waiters;
-    osal_mutex_unlock(&cv->guard);
+    osal::detail::require_ownership(osal_mutex_unlock(&cv->guard));
 
     return r;
 }
 
-osal::result osal_condvar_notify_one(osal::active_traits::condvar_handle_t* handle) noexcept
+static osal::result emu_cv_notify(osal::active_traits::condvar_handle_t* handle, bool all) noexcept
 {
     if (!handle || !handle->native) [[unlikely]]
     {
@@ -215,47 +223,41 @@ osal::result osal_condvar_notify_one(osal::active_traits::condvar_handle_t* hand
     }
     auto* cv = static_cast<emulated_condvar_obj*>(handle->native);
 
-    osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER);
+    if (const auto locked = osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
+    const emu_scoped_unlock release{cv->guard};
     if (cv->n_waiters == 0U)
     {
-        osal_mutex_unlock(&cv->guard);
         return osal::ok();
     }
+    osal::result status = osal::ok();
     for (auto& w : cv->waiters)
     {
         if (w.in_use && !w.signalled)
         {
-            w.signalled = true;
-            osal_semaphore_give(&w.sem);
-            break;  // Wake only one.
+            const auto posted = osal_semaphore_give(&w.sem);
+            w.signalled       = posted.ok();
+            if (!posted.ok())
+            {
+                status = posted;
+            }
+            if (!all)
+            {
+                break;
+            }
         }
     }
-    osal_mutex_unlock(&cv->guard);
-    return osal::ok();
+    return status;
+}
+
+osal::result osal_condvar_notify_one(osal::active_traits::condvar_handle_t* handle) noexcept
+{
+    return emu_cv_notify(handle, false);
 }
 
 osal::result osal_condvar_notify_all(osal::active_traits::condvar_handle_t* handle) noexcept
 {
-    if (!handle || !handle->native) [[unlikely]]
-    {
-        return osal::error_code::not_initialized;
-    }
-    auto* cv = static_cast<emulated_condvar_obj*>(handle->native);
-
-    osal_mutex_lock(&cv->guard, osal::WAIT_FOREVER);
-    if (cv->n_waiters == 0U)
-    {
-        osal_mutex_unlock(&cv->guard);
-        return osal::ok();
-    }
-    for (auto& w : cv->waiters)
-    {
-        if (w.in_use && !w.signalled)
-        {
-            w.signalled = true;
-            osal_semaphore_give(&w.sem);
-        }
-    }
-    osal_mutex_unlock(&cv->guard);
-    return osal::ok();
+    return emu_cv_notify(handle, true);
 }

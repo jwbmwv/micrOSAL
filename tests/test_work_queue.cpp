@@ -163,8 +163,8 @@ TEST_CASE("work_queue: concurrent flush callers wait for in-flight work")
 
 TEST_CASE("work_queue: flush succeeds while queue is full")
 {
-#if !OSAL_TEST_SHARED_EMULATED_WORK_QUEUE
-    MESSAGE("Skipped — backend does not use the shared emulated work queue");
+#if !OSAL_TEST_SHARED_EMULATED_WORK_QUEUE && !defined(OSAL_BACKEND_LINUX) && !defined(OSAL_BACKEND_POSIX)
+    MESSAGE("Skipped — backend uses a native work queue");
 #else
     osal::work_queue wq{wq_stack, sizeof(wq_stack), 4, "test_wq"};
     REQUIRE(wq.valid());
@@ -289,10 +289,10 @@ TEST_CASE("work_queue: cancel_all discards pending items")
     CHECK(exec_count.load() == 0);
 }
 
-TEST_CASE("work_queue: cancel_all does not satisfy an earlier flush")
+TEST_CASE("work_queue: cancel_all cannot complete a flush while a callback is running")
 {
-#if !OSAL_TEST_SHARED_EMULATED_WORK_QUEUE
-    MESSAGE("Skipped — backend does not use the shared emulated work queue");
+#if !OSAL_TEST_SHARED_EMULATED_WORK_QUEUE && !defined(OSAL_BACKEND_LINUX) && !defined(OSAL_BACKEND_POSIX)
+    MESSAGE("Skipped — backend uses a native work queue");
 #else
     osal::work_queue wq{wq_stack, sizeof(wq_stack), 8, "test_wq"};
     REQUIRE(wq.valid());
@@ -418,3 +418,235 @@ TEST_CASE("work_queue: config construction")
     REQUIRE(wq.flush(osal::milliseconds{2000}).ok());
     CHECK(exec.load(std::memory_order_acquire));
 }
+
+#if defined(OSAL_TEST_FLUSH_WAIT)
+#include <pthread.h>
+#include <thread>
+
+namespace
+{
+thread_local std::atomic<bool>* flush_entered = nullptr;
+}
+
+extern "C" int __real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const timespec*);
+extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* cv, pthread_mutex_t* mutex, const timespec* deadline)
+{
+    // The queue mutex remains held until the native wait registers this caller.
+    if (flush_entered != nullptr)
+    {
+        flush_entered->store(true);
+    }
+    return __real_pthread_cond_timedwait(cv, mutex, deadline);
+}
+
+TEST_CASE("work_queue: zero waits preserve capacity and cancellation cannot strand a flush")
+{
+    struct context
+    {
+        osal::semaphore   started{osal::semaphore_type::binary, 0U};
+        osal::semaphore   release{osal::semaphore_type::binary, 0U};
+        std::atomic<bool> finished{false};
+    } state;
+    std::atomic<unsigned> calls{0};
+    osal::work_queue      queue{wq_stack, sizeof(wq_stack), 2, "poll"};
+    REQUIRE(queue.valid());
+    // The worker can briefly hold the queue mutex even when idle. Retry only
+    // a busy mutex, never a snapshot that reported outstanding work.
+    const auto poll = [&]()
+    {
+        const auto end    = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+        auto       result = queue.flush(osal::milliseconds{0});
+        while (result == osal::error_code::would_block && std::chrono::steady_clock::now() < end)
+        {
+            std::this_thread::yield();
+            result = queue.flush(osal::milliseconds{0});
+        }
+        return result;
+    };
+    REQUIRE(poll().ok());
+    const auto blocker = [](void* argument)
+    {
+        auto& ctx = *static_cast<context*>(argument);
+        ctx.started.give();
+        ctx.finished.store(ctx.release.take_for(osal::milliseconds{3000}));
+    };
+    REQUIRE(queue.submit(blocker, &state).ok());
+    REQUIRE(state.started.take_for(osal::milliseconds{1000}));
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        CHECK(poll() == osal::error_code::timeout);
+    }
+    CHECK(queue.pending() == 0U);
+    const auto count = [](void* arg) { static_cast<std::atomic<unsigned>*>(arg)->fetch_add(1); };
+    REQUIRE(queue.submit(count, &calls).ok());
+    REQUIRE(queue.submit(count, &calls).ok());
+    std::atomic<bool> registered{false};
+    osal::result      status{};
+    bool              finished_at_return = false;
+    std::thread       waiter(
+        [&]
+        {
+            flush_entered      = &registered;
+            status             = queue.flush(osal::milliseconds{2000});
+            flush_entered      = nullptr;
+            finished_at_return = state.finished.load();
+        });
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+    while (!registered.load() && std::chrono::steady_clock::now() < limit)
+    {
+        std::this_thread::yield();
+    }
+    CHECK(registered.load());
+    CHECK(queue.cancel_all().ok());
+    CHECK(queue.pending() == 0U);
+    CHECK(poll() == osal::error_code::timeout);
+    state.release.give();
+    waiter.join();
+    CHECK(status.ok());
+    CHECK(finished_at_return);
+    CHECK(calls.load() == 0U);
+    CHECK(poll().ok());
+}
+#endif
+
+#ifdef OSAL_TEST_FLUSH_WAIT
+static thread_local bool             fail_join_once;
+static thread_local osal::semaphore* release_on_join;
+extern "C" int                       __real_pthread_join(pthread_t, void**);
+extern "C" int                       __wrap_pthread_join(pthread_t id, void** result)
+{
+    if (release_on_join)
+    {
+        (void)release_on_join->checked_give();
+        release_on_join = nullptr;
+    }
+    if (fail_join_once)
+    {
+        fail_join_once = false;
+        return EINVAL;
+    }
+    return __real_pthread_join(id, result);
+}
+
+TEST_CASE("shutdown retains a stopped worker after a native join failure")
+{
+    osal::work_queue queue{wq_stack, sizeof(wq_stack), 4, "retry"};
+    REQUIRE(queue.valid());
+    fail_join_once = true;
+    CHECK_FALSE(queue.shutdown().ok());
+    CHECK(queue.valid());
+    CHECK_FALSE(queue.submit([](void*) {}).ok());
+    CHECK(queue.shutdown().ok());
+    CHECK_FALSE(queue.valid());
+}
+#endif
+
+#ifdef OSAL_TEST_FLUSH_WAIT
+TEST_CASE("timer close preserves ownership on watcher join failure")
+{
+    osal::timer timer{[](void*) {}, nullptr, osal::milliseconds{1000}};
+    REQUIRE(timer.start().ok());
+    fail_join_once = true;
+    CHECK_FALSE(timer.close().ok());
+    CHECK(timer.valid());
+    CHECK(timer.close().ok());
+    CHECK_FALSE(timer.valid());
+}
+
+TEST_CASE("worker cannot shut down or flush its own queue")
+{
+    osal::work_queue  queue{wq_stack, sizeof(wq_stack), 4, "self"};
+    std::atomic<bool> rejected{};
+    struct context
+    {
+        osal::work_queue&  queue;
+        std::atomic<bool>& rejected;
+    } ctx{queue, rejected};
+    REQUIRE(queue
+                .submit(
+                    [](void* arg)
+                    {
+                        auto& self    = *static_cast<context*>(arg);
+                        self.rejected = !self.queue.shutdown().ok() && !self.queue.flush().ok();
+                    },
+                    &ctx)
+                .ok());
+    REQUIRE(queue.flush().ok());
+    CHECK(rejected.load());
+    CHECK(queue.shutdown().ok());
+}
+#endif
+
+#ifdef OSAL_TEST_FLUSH_WAIT
+static thread_local unsigned fail_init_at;
+static thread_local unsigned fail_destroy_at;
+extern "C" int               __real_pthread_cond_init(pthread_cond_t*, const pthread_condattr_t*);
+extern "C" int               __real_pthread_cond_destroy(pthread_cond_t*);
+extern "C" int               __wrap_pthread_cond_init(pthread_cond_t* cv, const pthread_condattr_t* attr)
+{
+    return fail_init_at && --fail_init_at == 0U ? ENOMEM : __real_pthread_cond_init(cv, attr);
+}
+extern "C" int __wrap_pthread_cond_destroy(pthread_cond_t* cv)
+{
+    return fail_destroy_at && --fail_destroy_at == 0U ? EBUSY : __real_pthread_cond_destroy(cv);
+}
+
+TEST_CASE("queue lifecycle: unwind partial creation and retry partial cleanup")
+{
+    for (unsigned stage : {1U, 2U})
+    {
+        fail_init_at = stage;
+        osal::queue<int, 4> failed;
+        CHECK_FALSE(failed.valid());
+        fail_init_at = stage;
+        osal::work_queue failed_worker{wq_stack, sizeof(wq_stack), 4, "fail"};
+        CHECK_FALSE(failed_worker.valid());
+
+        osal::queue<int, 4> queue;
+        REQUIRE(queue.valid());
+        fail_destroy_at = stage;
+        CHECK_FALSE(queue.close().ok());
+        REQUIRE(queue.valid());
+        REQUIRE(queue.close().ok());
+
+        osal::work_queue worker{wq_stack, sizeof(wq_stack), 4, "retry"};
+        REQUIRE(worker.valid());
+        fail_destroy_at = stage;
+        CHECK_FALSE(worker.shutdown().ok());
+        REQUIRE(worker.valid());
+        REQUIRE(worker.shutdown().ok());
+    }
+}
+#endif
+
+#ifdef OSAL_TEST_FLUSH_WAIT
+TEST_CASE("shutdown joins an active callback after pending work is cancelled")
+{
+    struct context
+    {
+        osal::semaphore       started{osal::semaphore_type::binary, 0U};
+        osal::semaphore       release{osal::semaphore_type::binary, 0U};
+        std::atomic<unsigned> completed{};
+    } ctx;
+    osal::work_queue worker{wq_stack, sizeof(wq_stack), 4, "active"};
+    REQUIRE(worker
+                .submit(
+                    [](void* arg)
+                    {
+                        auto& state = *static_cast<context*>(arg);
+                        (void)state.started.checked_give();
+                        if (state.release.checked_take(osal::milliseconds{2000}).ok())
+                        {
+                            ++state.completed;
+                        }
+                    },
+                    &ctx)
+                .ok());
+    REQUIRE(ctx.started.checked_take(osal::milliseconds{1000}).ok());
+    REQUIRE(worker.submit([](void* arg) { *static_cast<std::atomic<unsigned>*>(arg) += 10U; }, &ctx.completed).ok());
+    REQUIRE(worker.cancel_all().ok());
+    release_on_join = &ctx.release;
+    REQUIRE(worker.shutdown().ok());
+    CHECK(ctx.completed.load() == 1U);
+}
+#endif

@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <osal/bus/osal_signal_premium.hpp>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <type_traits>
 
@@ -264,14 +265,28 @@ TEST_CASE("owned receive reserves subscriber while waiting")
     osal::subscriber_id    id{};
     REQUIRE(signal.subscribe(id));
     owned_topic::read_loan read;
-    std::thread            receiver{[&] { CHECK(signal.receive_loan(id, read, osal::WAIT_FOREVER)); }};
-    while (signal.snapshot().receivers == 0U)
+    auto                   loan = signal.try_loan();
+    REQUIRE(loan);
+    loan->value          = 19;
+    bool        received = false;
+    const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+    std::thread receiver{
+        [&] { received = signal.receive_loan(id, read, osal::clock_utils::ms_to_ticks(osal::milliseconds{2000})); }};
+    while (signal.snapshot().receivers == 0U && std::chrono::steady_clock::now() < deadline)
         std::this_thread::yield();
+    CHECK(signal.snapshot().receivers == 1U);
     CHECK_FALSE(signal.unsubscribe(id));
-    auto loan   = signal.try_loan();
-    loan->value = 19;
-    REQUIRE(signal.publish_zero_copy(std::move(loan)));
+    // Reservation precedes queue entry. A nonblocking publish can encounter
+    // the queue mutex during entry, in which case the producer retains its loan.
+    auto result = signal.publish_zero_copy(std::move(loan));
+    while (result.status == owned_topic::publish_status::full && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+        result = signal.publish_zero_copy(std::move(loan));
+    }
     receiver.join();
+    REQUIRE(result.status == owned_topic::publish_status::delivered);
+    REQUIRE(received);
     CHECK(read->value == 19);
     CHECK(signal.unsubscribe(id));
 }

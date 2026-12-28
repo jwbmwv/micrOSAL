@@ -71,6 +71,27 @@ bounded_sem_count uc_sem_counts[OSAL_UC_MAX_SEMS];
 // ---------------------------------------------------------------------------
 // Static object pools
 // ---------------------------------------------------------------------------
+struct uc_entry
+{
+    void (*entry)(void*);
+    void*             arg;
+    std::atomic<bool> done{};
+};
+uc_entry uc_entries[OSAL_UC_MAX_THREADS];
+
+void uc_run(void* arg)
+{
+    auto& ctx = *static_cast<uc_entry*>(arg);
+    ctx.entry(ctx.arg);
+    ctx.done.store(true, std::memory_order_release);
+    // Keep the TCB and caller's stack owned until join deletes this task.
+    for (;;)
+    {
+        OS_ERR err;
+        OSTimeDly(1U, OS_OPT_TIME_DLY, &err);
+    }
+}
+
 OS_TCB            uc_tcbs[OSAL_UC_MAX_THREADS];
 std::atomic<bool> uc_tcb_used[OSAL_UC_MAX_THREADS];
 OS_MUTEX          uc_mutexes[OSAL_UC_MAX_MUTEXES];
@@ -281,8 +302,12 @@ extern "C"
         OS_ERR             err;
         const CPU_STK_SIZE stk_size = static_cast<CPU_STK_SIZE>(stack_bytes / sizeof(CPU_STK));
 
-        OSTaskCreate(tcb, const_cast<CPU_CHAR*>(name != nullptr ? name : "osal"), reinterpret_cast<OS_TASK_PTR>(entry),
-                     arg, osal_to_uc_priority(priority),
+        auto& ctx = uc_entries[tcb - uc_tcbs];
+        ctx.entry = entry;
+        ctx.arg   = arg;
+        ctx.done.store(false, std::memory_order_relaxed);
+        OSTaskCreate(tcb, const_cast<CPU_CHAR*>(name != nullptr ? name : "osal"), uc_run, &ctx,
+                     osal_to_uc_priority(priority),
                      static_cast<CPU_STK*>(stack),  // stack base
                      stk_size / 10U,                // stack limit (watermark)
                      stk_size,                      // stack size
@@ -300,14 +325,35 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout*/) noexcept
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return OSTCBCurPtr == h->native;
+    }
+
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
         OS_ERR err;
         auto*  tcb = static_cast<OS_TCB*>(handle->native);
+        while (!uc_entries[tcb - uc_tcbs].done.load(std::memory_order_acquire))
+        {
+            OSTimeDly(1U, OS_OPT_TIME_DLY, &err);
+            if (err != OS_ERR_NONE)
+            {
+                return osal::error_code::unknown;
+            }
+        }
         OSTaskDel(tcb, &err);
         if (err != OS_ERR_NONE && err != OS_ERR_TASK_NOT_EXIST)
         {
@@ -401,6 +447,10 @@ extern "C"
         OS_ERR err;
         auto*  m = static_cast<OS_MUTEX*>(handle->native);
         OSMutexDel(m, OS_OPT_DEL_ALWAYS, &err);
+        if (err != OS_ERR_NONE)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(uc_mutexes, uc_mutex_used, m);
         handle->native = nullptr;
         return osal::ok();
@@ -881,6 +931,10 @@ extern "C"
         OS_ERR err;
         auto*  f = static_cast<OS_FLAG_GRP*>(handle->native);
         OSFlagDel(f, OS_OPT_DEL_ALWAYS, &err);
+        if (err != OS_ERR_NONE)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(uc_flags, uc_flag_used, f);
         handle->native = nullptr;
         return osal::ok();

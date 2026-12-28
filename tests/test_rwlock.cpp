@@ -275,3 +275,30 @@ TEST_CASE("rwlock: writers are mutually exclusive")
 
     CHECK_FALSE(exclusivity_violated.load());
 }
+
+#if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
+#include <thread>
+TEST_CASE("rwlock: contended polls and finite waits have distinct errors")
+{
+    osal::rwlock lock;
+    REQUIRE(lock.valid());
+    REQUIRE(lock.write_lock().ok());
+    osal::result read_poll{}, write_poll{}, read_timed{}, write_timed{};
+    std::thread  contender(
+        [&]
+        {
+            read_poll   = lock.read_lock_for(osal::milliseconds{0});
+            write_poll  = lock.write_lock_for(osal::milliseconds{0});
+            read_timed  = lock.read_lock_for(osal::milliseconds{5});
+            write_timed = lock.write_lock_for(osal::milliseconds{5});
+        });
+    contender.join();
+    CHECK(lock.write_unlock().ok());
+    CHECK(read_poll == osal::error_code::would_block);
+    CHECK(write_poll == osal::error_code::would_block);
+    CHECK(read_timed == osal::error_code::timeout);
+    CHECK(write_timed == osal::error_code::timeout);
+    REQUIRE(lock.read_lock_for(osal::milliseconds{0}).ok());
+    CHECK(lock.read_unlock().ok());
+}
+#endif

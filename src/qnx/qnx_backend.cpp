@@ -275,11 +275,20 @@ extern "C"
         return osal::ok();
     }
 
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return pthread_equal(pthread_self(), *static_cast<pthread_t*>(h->native)) != 0;
+    }
+
     osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
         }
         auto* tid = static_cast<pthread_t*>(handle->native);
 
@@ -370,7 +379,10 @@ extern "C"
         };
         ts.tv_sec  = static_cast<time_t>(ms / 1000U);
         ts.tv_nsec = static_cast<long>((ms % 1000U) * 1'000'000L);
-        nanosleep(&ts, nullptr);
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+        {
+            // Resume the unslept portion after a handled signal.
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -404,7 +416,10 @@ extern "C"
             return osal::ok();
         }
         auto* m = static_cast<pthread_mutex_t*>(handle->native);
-        pthread_mutex_destroy(m);
+        if (pthread_mutex_destroy(m) != 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete m;
         handle->native = nullptr;
         return osal::ok();
@@ -420,18 +435,17 @@ extern "C"
 
         if (timeout_ticks == osal::WAIT_FOREVER)
         {
-            pthread_mutex_lock(m);
-            return osal::ok();
+            return pthread_mutex_lock(m) == 0 ? osal::ok() : osal::error_code::unknown;
         }
         if (timeout_ticks == osal::NO_WAIT)
         {
             const int rc = pthread_mutex_trylock(m);
-            return (rc == 0) ? osal::ok() : osal::error_code::would_block;
+            return (rc == 0) ? osal::ok() : (rc == EBUSY ? osal::error_code::would_block : osal::error_code::unknown);
         }
         // QNX-specific monotonic timed lock
         struct timespec ts = ms_to_abs_mono(timeout_ticks);
         const int       rc = pthread_mutex_timedlock_monotonic(m, &ts);
-        return (rc == 0) ? osal::ok() : osal::error_code::timeout;
+        return (rc == 0) ? osal::ok() : (rc == ETIMEDOUT ? osal::error_code::timeout : osal::error_code::unknown);
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept
@@ -485,7 +499,10 @@ extern "C"
             return osal::ok();
         }
         auto* s = static_cast<posix_bounded_semaphore*>(handle->native);
-        sem_destroy(&s->sem);
+        if (sem_destroy(&s->sem) != 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete s;
         handle->native = nullptr;
         return osal::ok();
@@ -529,8 +546,7 @@ extern "C"
         }
         if (timeout_ticks == osal::NO_WAIT)
         {
-            const int rc = bounded_sem_complete(s, sem_trywait(&s->sem));
-            return (rc == 0) ? osal::ok() : osal::error_code::would_block;
+            return bounded_sem_poll(s);
         }
         // QNX-specific monotonic timed wait
         struct timespec ts = ms_to_abs_mono(timeout_ticks);
@@ -539,7 +555,7 @@ extern "C"
         {
             rc = bounded_sem_complete(s, sem_timedwait_monotonic(&s->sem, &ts));
         } while (rc == -1 && errno == EINTR);
-        return (rc == 0) ? osal::ok() : osal::error_code::timeout;
+        return (rc == 0) ? osal::ok() : (errno == ETIMEDOUT ? osal::error_code::timeout : osal::error_code::unknown);
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -628,7 +644,8 @@ extern "C"
         {
             const int rc = mq_send(ctx->nonblocking_mq, static_cast<const char*>(item),
                                    static_cast<std::size_t>(ctx->msg_size), 0);
-            return (rc == 0) ? osal::ok() : osal::error_code::would_block;
+            return (rc == 0) ? osal::ok()
+                             : (errno == EAGAIN ? osal::error_code::would_block : osal::error_code::unknown);
         }
         int rc = 0;
         if (timeout_ticks == osal::WAIT_FOREVER)
@@ -645,7 +662,7 @@ extern "C"
         {
             return osal::ok();
         }
-        return (errno == ETIMEDOUT) ? osal::error_code::timeout : osal::error_code::would_block;
+        return (errno == ETIMEDOUT) ? osal::error_code::timeout : osal::error_code::unknown;
     }
 
     osal::result osal_queue_send_isr(osal::active_traits::queue_handle_t* handle, const void* item) noexcept
@@ -666,7 +683,8 @@ extern "C"
         {
             const ssize_t n = mq_receive(ctx->nonblocking_mq, static_cast<char*>(item),
                                          static_cast<std::size_t>(ctx->msg_size), nullptr);
-            return (n >= 0) ? osal::ok() : osal::error_code::would_block;
+            return (n >= 0) ? osal::ok()
+                            : (errno == EAGAIN ? osal::error_code::would_block : osal::error_code::unknown);
         }
         ssize_t n = 0;
         if (timeout_ticks == osal::WAIT_FOREVER)
@@ -683,7 +701,7 @@ extern "C"
         {
             return osal::ok();
         }
-        return (errno == ETIMEDOUT) ? osal::error_code::timeout : osal::error_code::would_block;
+        return (errno == ETIMEDOUT) ? osal::error_code::timeout : osal::error_code::unknown;
     }
 
     osal::result osal_queue_receive_isr(osal::active_traits::queue_handle_t* handle, void* item) noexcept

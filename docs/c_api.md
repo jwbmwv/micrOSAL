@@ -115,8 +115,10 @@ which have C linkage but take C++ parameter types.
 
 Arguments of type `osal_tick_t` use OSAL ticks, not milliseconds. `OSAL_NO_WAIT` polls;
 `OSAL_WAIT_FOREVER` requests an indefinite wait. For task-context queue send,
-queue receive and semaphore take on Linux, POSIX, FreeRTOS and Zephyr, a failed
-poll returns `OSAL_WOULD_BLOCK` and finite expiry returns `OSAL_TIMEOUT`.
+queue receive and semaphore take on Linux, POSIX, FreeRTOS and Zephyr, an
+unsatisfied poll returns `OSAL_WOULD_BLOCK` and finite expiry returns
+`OSAL_TIMEOUT`. Linux and POSIX semaphore polls return `OSAL_INVALID_ARGUMENT`
+for native `EINVAL` and `OSAL_UNKNOWN` for other unexpected errors.
 An unsatisfied notification wait returns `OSAL_TIMEOUT` even for a poll.
 ISR entry points require corresponding backend support.
 
@@ -143,6 +145,14 @@ The helpers use existing primitives and their backend-specific storage:
     Creation returns `OSAL_NOT_SUPPORTED` when that lifecycle guarantee is absent.
 - On backends whose timer callbacks may run in ISR context, C delayable work
     also requires ISR-safe `osal_c_work_queue_submit_from_isr` support.
+
+Serialize helper destruction with all users. A busy delayed work item must
+become idle before teardown can begin. Once child destruction starts, an
+error leaves the helper reserved for another destroy attempt. Keep the
+handle, queue, callback data and borrowed arrays alive as applicable.
+Recreation returns `OSAL_ALREADY_EXISTS` during cleanup. A retry skips children
+already released. A failed timer destroy keeps the condition variable and
+mutex alive until the timer can be reclaimed.
 
 ### C notification example
 
@@ -302,7 +312,7 @@ project so the linker can resolve the C++ runtime. Use the exported target
 to inherit the backend and tick-width definitions:
 
 ```cmake
-find_package(microsal 1.0.0 CONFIG REQUIRED)
+find_package(microsal 2.0.0 CONFIG REQUIRED)
 add_executable(my_c_app main.c)
 target_link_libraries(my_c_app PRIVATE MicrOSAL::OSAL)
 ```

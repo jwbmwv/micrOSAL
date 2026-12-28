@@ -1,5 +1,7 @@
 # MicrOSAL — Test Coverage
 
+See the [lifecycle matrix](lifecycle_validation.md) for the latest verification scope.
+
 This document catalogues what is and is not tested. It is updated manually
 whenever tests or CI configurations change. The repository has these suites
 and target checks:
@@ -14,6 +16,9 @@ and target checks:
   pinned FreeRTOS v11.1.0 kernel and MicrOSAL backend with GCC's `GCC_ARM_CM4F`
   port and dynamic allocation disabled. This validates target compilation, not
   a linked application or runtime behavior.
+- Linux and POSIX work-queue tests inject a native join failure before
+  reaping the worker or timer watcher, then retry cleanup. ThreadX tests
+  join a sleeping entry and shut down immediately after three submissions.
 - **ThreadX/doctest suite** — `tests/threadx/src/main.cpp`, built with CMake
   against a pinned ThreadX v6.4.2 SDK and its Linux/GNU port; the full adapter
   and C bridge are compiled, linked to the real kernel, and exercised under its
@@ -49,7 +54,10 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
 (ztest) run the same twelve checks in `tests/portable_feature_checks.hpp`:
 
 - Queue capacity, FIFO and value copies; C queue poll versus finite timeout;
-  semaphore limits, poll, timeout, recovery and close.
+  semaphore limits, poll, timeout, recovery and close. ThreadX and hosted
+  bare-metal also run this queue and semaphore subset.
+- A second thread polls a held mutex, then performs a finite wait. The test
+  checks both error codes. ThreadX uses a dedicated completion handshake.
 - Event matching and clearing, SPSC stream thresholds, wraparound and
   all-or-nothing writes, notification slot isolation and pending values.
 - Memory-pool exhaustion and reuse; inactive timer period changes, one-shot
@@ -60,6 +68,23 @@ Linux and POSIX (`test_embedded_adapters`), FreeRTOS (doctest) and Zephyr
   profiles additionally reject missing caller-provided thread stacks.
 
 ## Hosted regression checks
+
+- `test_native_faults` checks semaphore error mapping, retryable teardown
+  across seven C++ wrappers and fatal recovery on a failed pool destructor.
+  Child processes verify that failed read and write acquisitions prevent
+  entry and that a failed release is attempted only once.
+- `test_emulation_concurrency` registers two indefinite flush waiters before
+  cancellation. The first broadcast wakes one waiter and reports a transient
+  failure. The retry must release both without new work. A second test
+  forces both attempts to fail and checks the synchronization hook.
+
+- `test_emulation_concurrency` holds the condition variable's internal
+  guard across polling and timed waits and verifies caller mutex ownership.
+- Linux and POSIX check both reader and writer acquisition under contention.
+  The work queue test observes entry to the pthread condition wait before
+  cancelling pending callbacks and releasing the running callback.
+- `test_queue` injects interrupted sleep and spurious wakes and exercises
+  a held queue mutex on Linux and POSIX with GNU-compatible linker wrapping.
 
 - `test_clock` checks fixed-frequency and runtime-period conversions with
   fractional rates, 16-bit saturation boundaries, maximum durations,
@@ -150,14 +175,14 @@ diagnostics mode.
 
 | Backend | Test suite | Emulator / runner | Coverage |
 | --- | --- | --- | --- |
-| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 47/47 default OFF; 46/46 explicit ON |
-| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 43/43 explicit ON |
+| Linux | CMake / CTest (doctest + scripts) | None (native process) | ✅ 48/48 with diagnostics OFF |
+| POSIX | CMake / CTest (doctest + scripts) | None (native process) | ✅ 44/44 with diagnostics OFF |
 | Bare-metal | CMake / CTest (doctest) | Native process with hosted self-tick/context helper | Hosted regressions; production threads unsupported |
 | RTEMS / INTEGRITY | CMake / CTest (doctest) | Hosted POSIX profiles | No native SDK validation |
-| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 75/75 in each simulator allocation mode and in the 32-bit-tick (`-m32`) mode; static target cross-build with Arm GNU 13.2.1, compile-only |
-| ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 9 focused cases / 409 assertions locally; CI job configured |
-| NuttX (main / sim:nsh) | NuttX builtin app | NuttX sim/nsh on x86-64 | 30/30 last recorded rerun |
-| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | v3.7.0 and v4.5.0: 126 passed, 1 expected skip each |
+| FreeRTOS V11.1.0 | CMake / CTest (doctest); GCC_ARM_CM4F cross-build | POSIX simulator; Cortex-M4F target compiler | 76/76 each in static and dynamic allocation modes. Earlier `-m32` run passed 75/75; static target cross-build with Arm GNU 13.2.1, compile-only |
+| ThreadX v6.4.2 | CMake / CTest (doctest) | Real SDK Linux/GNU simulation port | ✅ 17 focused cases / 1,086 assertions locally; CI job configured |
+| NuttX (main / sim:nsh) | NuttX builtin app | NuttX sim/nsh on x86-64 | 35/35 last recorded rerun |
+| Zephyr (`native_sim`) | CMake / ztest | Native Linux process | v4.4.2 UP passed 129 with 1 expected skip. Earlier v3.7.0 and v4.5.0: 126 passed, 1 expected skip each |
 | Zephyr (`qemu_x86_64`) | CMake / ztest | QEMU x86_64, two virtual CPUs / SMP | v4.5.0: 126 passed, 1 expected skip; SDK 0.17.4 cross-compiler with TLS enabled |
 | Zephyr (`nrf52840dk`) | west build / Twister (ztest + Renode) | Renode SoC simulation | CI targets v3.7.0 LTS and v4.5.0; no physical-board result |
 | Zephyr M0+ (`nucleo_l073rz`) | west build | Compile/link only | CI build check; no runtime evidence |
@@ -315,10 +340,10 @@ cmake --build build-threadx --parallel
 ctest --test-dir build-threadx --output-on-failure --timeout 30
 ```
 
-Ten focused cases cover exact odd-sized queue copies and guard bytes,
+The focused cases cover exact odd-sized queue copies and guard bytes,
 non-destructive unsupported peek, bounded semaphores, mutex lifecycle, native
 thread argument-pointer integrity and pool-slot reuse, stop-callback lifecycle,
-timer expiry, retained ownership after unsupported started-timer reclamation,
+timer expiry, stale dispatch rejection, callback close, delayed work,
 and a monotonic clock that keeps counting across a real `tx_time_get()` wrap.
 The wrap case runs last because it sets the kernel tick to 21 ticks below 2^32.
 Cross-task readiness and cancellation each run ten handshakes per invocation,
@@ -327,8 +352,7 @@ timeout/retry and that another task can acquire source metadata while unregister
 waits. Finite semaphore and contended-mutex waits must return timeout only after
 the requested native ticks. Exhausting native semaphore slots must preserve
 existing objects, reject initialization explicitly, and recover after release.
-Thread completion is acknowledged before calling ThreadX join, which terminates
-the task and must not be used as evidence that its work completed.
+Joining a sleeping entry verifies completion before the native slot is released.
 The adapter passes a bounded context index through the ThreadX entry thunk
 so the 32-bit `ULONG` argument does not truncate host pointers.
 
@@ -336,8 +360,7 @@ This compiles the complete adapter against actual SDK headers, unlike the
 selector-only checks. It is still a narrow simulator suite, not full primitive
 conformance or hardware/ISR/SMP certification. The upstream Linux port uses
 pthreads and attempts FIFO scheduling; host permissions and scheduling policy
-affect timing, so these checks make no real-time claims. Started timer slots
-remain intentionally non-reclaimable.
+affect timing, so these checks make no real-time claims.
 
 ### Advisory C++26 validation
 
@@ -387,6 +410,7 @@ cd nuttx
 cmake -B build -DBOARD_CONFIG=sim/nsh -DNUTTX_APPS_DIR=../nuttx-apps
 cat >> build/.config <<'EOF'
 CONFIG_TESTING_MICROSAL_TEST=y
+CONFIG_SCHED_LPWORK=y
 CONFIG_HAVE_CXX=y
 CONFIG_LIBCXXTOOLCHAIN=y
 CONFIG_LIBSUPCXX_TOOLCHAIN=y
@@ -421,7 +445,7 @@ Legend:
 | `osal::event_flags` | `test_event_flags.cpp` | ⚠️ | Hosted suite covers `wait_any`/`wait_all` timeout, `clear_on_exit`, support/unsupported `set_isr`, cross-thread signalling, and repeated timeout-then-signal reuse cycles; real ISR-context backend coverage is still limited |
 | `osal::wait_set` | `test_wait_set.cpp` | ✅ | Linux epoll path covered; unsupported native-only path asserted on Zephyr; PX5 native wait-set still lacks CI coverage |
 | `osal::condvar` | `test_condvar.cpp` | ✅ | `wait_for` timeout, predicate waits, cross-thread notify, and repeated late-notify reuse cycles covered |
-| `osal::work_queue` | `test_work_queue.cpp` | ✅ | Zero-depth rejection, overflow, cancel-all, unsupported `submit_from_isr`, and concurrent flush-frontier behaviour covered |
+| `osal::work_queue` | `test_work_queue.cpp` | ✅ | Full-ring flush, side-effect-free polls, cancellation during flush, concurrent waiters and sequence rollover |
 | `osal::delayable_work` | `test_delayable_work.cpp` | ✅ | Hosted schedule/reschedule/cancel/flush; FreeRTOS and Zephyr UP schedule and flush; Zephyr SMP rejects creation |
 | `osal::notification<Slots>` | `test_notification.cpp` | ✅ | Shared overwrite, no-overwrite, set-bits, increment, wait and slot isolation checks |
 | `osal::object_wait_set` | `test_object_wait_set.cpp` | ✅ | Hosted polling, registration/removal and timeout; shared queue readiness and cancellation; Zephyr notification readiness |
@@ -549,8 +573,8 @@ Built as a NuttX builtin application and run inside the NuttX `sim/nsh`
 simulator (x86-64 Linux process).  The NuttX RTOS and its apps are cloned from
 the latest `apache/nuttx` and `apache/nuttx-apps` main branches.
 
-The suite source contains 30 test cases including four mailbox checks.  The
-last recorded runtime rerun in this repo passed **30/30** on `sim/nsh`.
+The suite source contains 35 test cases including four mailbox checks.  The
+last recorded runtime rerun passed **35/35** on `sim/nsh` with kernel `e2f3950d` and apps `e4b84b2`.
 
 | Primitive | Cases | What is covered |
 | --- | --- | --- |
@@ -558,7 +582,8 @@ last recorded runtime rerun in this repo passed **30/30** on `sim/nsh`.
 | `osal::semaphore` | 4 | binary give/take, counting, take_for timeout, cross-thread signal |
 | `osal::queue` | 2 | FIFO send/receive, full detection |
 | `osal::mailbox` | 4 | construction, single-slot send/receive, alias/full detection, cross-thread handoff |
-| `osal::timer` | 2 | one-shot fires once, periodic fires ≥4× |
+| `osal::timer` and delayed work | 5 | one-shot, periodic, restart and reuse, delayed dispatch, in-flight close retry |
+| `osal::work_queue` | 2 | slot recycling, drain and cancellation during execution |
 | `osal::condvar` | 2 | cross-thread wait+notify, wait_for timeout |
 | `osal::rwlock` | 2 | basic read/write lock, write_guard RAII |
 | `osal::stream_buffer` | 2 | basic send/receive, reset |

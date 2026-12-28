@@ -174,6 +174,7 @@ TEST_CASE("pubsub: failed backing queue cannot produce a successful subscription
 
 TEST_CASE("delayable_work: stop failure, stale expiry and dispatch error retain their contracts")
 {
+    saved_callback = nullptr;
     osal::work_queue queue{nullptr, 0U};
     REQUIRE(queue.valid());
     std::atomic<unsigned> calls{0U};
@@ -181,6 +182,7 @@ TEST_CASE("delayable_work: stop failure, stale expiry and dispatch error retain 
                               &calls};
     REQUIRE(work.valid());
     now_ms.store(1000);
+    REQUIRE(saved_callback != nullptr);
     clock_stub.store(true);
     CHECK(work.schedule(osal::milliseconds{100}).ok());
     fail_stop = true;
@@ -403,6 +405,7 @@ TEST_CASE("pubsub: a receiving slot cannot be unsubscribed and recycled")
 
 TEST_CASE("C delayable work: stop failures and old expiries cannot consume a replacement arm")
 {
+    saved_callback = nullptr;
     osal_work_queue_handle queue{};
     REQUIRE(osal_c_work_queue_create(&queue, nullptr, 0U, 4U, "faults") == OSAL_OK);
     osal_delayable_work_handle work{};
@@ -412,6 +415,7 @@ TEST_CASE("C delayable work: stop failures and old expiries cannot consume a rep
               "faults") == OSAL_OK);
     now_ms.store(1000);
     now_ticks.store(1000U);
+    REQUIRE(saved_callback != nullptr);
     clock_stub.store(true);
     CHECK(osal_c_delayable_work_schedule(&work, 100U) == OSAL_OK);
     fail_stop = true;
@@ -433,12 +437,21 @@ TEST_CASE("C delayable work: stop failures and old expiries cannot consume a rep
     CHECK(osal_c_delayable_work_flush(&work, 0U) == OSAL_OVERFLOW);
     CHECK(osal_c_delayable_work_flush(&work, 0U) == OSAL_OK);
     clock_stub.store(false);
+    fail_destroy        = true;
+    const auto teardown = osal_c_delayable_work_destroy(&work);
+    fail_destroy        = false;
+    CHECK(teardown == OSAL_PERMISSION_DENIED);
+    CHECK(work.timer.native != nullptr);
+    CHECK(work.condvar.native != nullptr);
+    CHECK(work.mutex.native != nullptr);
+    CHECK(osal_c_delayable_work_schedule(&work, 1U) == OSAL_NOT_INITIALIZED);
     CHECK(osal_c_delayable_work_destroy(&work) == OSAL_OK);
     CHECK(osal_c_work_queue_destroy(&queue) == OSAL_OK);
 }
 
 TEST_CASE("C delayable work: tick deadlines preserve sub-millisecond delays and wraparound")
 {
+    saved_callback       = nullptr;
     osal::tick_t started = 10U;
     SUBCASE("sub-millisecond delay") {}
     SUBCASE("tick counter wraps")
@@ -456,6 +469,7 @@ TEST_CASE("C delayable work: tick deadlines preserve sub-millisecond delays and 
     now_ms.store(0);
     now_ticks.store(started);
     tick_period_us.store(100U);
+    REQUIRE(saved_callback != nullptr);
     clock_stub.store(true);
     CHECK(osal_c_delayable_work_schedule(&work, 3U) == OSAL_OK);
     now_ticks.store(static_cast<osal::tick_t>(started + 2U));

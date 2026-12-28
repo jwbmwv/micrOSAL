@@ -51,7 +51,14 @@ osal::result osal_rwlock_destroy(osal::active_traits::rwlock_handle_t* handle) n
     {
         return osal::ok();
     }
-    pthread_rwlock_destroy(static_cast<pthread_rwlock_t*>(handle->native));
+    if (const int rc = pthread_rwlock_destroy(static_cast<pthread_rwlock_t*>(handle->native)); rc != 0)
+    {
+        if (rc == EBUSY)
+        {
+            return osal::error_code::would_block;
+        }
+        return rc == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
+    }
     delete static_cast<pthread_rwlock_t*>(handle->native);
     handle->native = nullptr;
     return osal::ok();
@@ -72,11 +79,11 @@ osal::result osal_rwlock_read_lock(osal::active_traits::rwlock_handle_t* handle,
     if (timeout_ticks == osal::NO_WAIT)
     {
         const int rc = pthread_rwlock_tryrdlock(rw);
-        return (rc == 0) ? osal::ok() : osal::result{osal::error_code::timeout};
+        return rc == 0 ? osal::ok() : (rc == EBUSY ? osal::error_code::would_block : osal::error_code::unknown);
     }
     const struct timespec abs = OSAL_POSIX_RW_ABS(timeout_ticks);
     const int             rc  = pthread_rwlock_timedrdlock(rw, &abs);
-    return (rc == 0) ? osal::ok() : osal::result{osal::error_code::timeout};
+    return rc == 0 ? osal::ok() : (rc == ETIMEDOUT ? osal::error_code::timeout : osal::error_code::unknown);
 }
 
 osal::result osal_rwlock_read_unlock(osal::active_traits::rwlock_handle_t* handle) noexcept
@@ -104,11 +111,11 @@ osal::result osal_rwlock_write_lock(osal::active_traits::rwlock_handle_t* handle
     if (timeout_ticks == osal::NO_WAIT)
     {
         const int rc = pthread_rwlock_trywrlock(rw);
-        return (rc == 0) ? osal::ok() : osal::result{osal::error_code::timeout};
+        return rc == 0 ? osal::ok() : (rc == EBUSY ? osal::error_code::would_block : osal::error_code::unknown);
     }
     const struct timespec abs = OSAL_POSIX_RW_ABS(timeout_ticks);
     const int             rc  = pthread_rwlock_timedwrlock(rw, &abs);
-    return (rc == 0) ? osal::ok() : osal::result{osal::error_code::timeout};
+    return rc == 0 ? osal::ok() : (rc == ETIMEDOUT ? osal::error_code::timeout : osal::error_code::unknown);
 }
 
 osal::result osal_rwlock_write_unlock(osal::active_traits::rwlock_handle_t* handle) noexcept

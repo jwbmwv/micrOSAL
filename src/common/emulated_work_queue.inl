@@ -14,6 +14,8 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
+#include "work_queue_progress.inl"
 
 #include <osal/detail/atomic_compat.hpp>
 
@@ -35,82 +37,48 @@
 namespace  // anonymous — internal to the including TU
 {
 
-static std::size_t emu_wq_advance_index(std::size_t index, std::size_t capacity) noexcept
+using wq_index =
+    std::conditional_t<(OSAL_EMULATED_WQ_MAX_DEPTH <= UINT8_MAX), std::uint8_t,
+                       std::conditional_t<(OSAL_EMULATED_WQ_MAX_DEPTH <= UINT16_MAX), std::uint16_t, std::size_t>>;
+
+static wq_index emu_wq_advance_index(wq_index index, wq_index capacity) noexcept
 {
     ++index;
     return (index == capacity) ? 0U : index;
 }
 
-static std::size_t emu_wq_retreat_index(std::size_t index, std::size_t capacity) noexcept
-{
-    return (index == 0U) ? (capacity - 1U) : (index - 1U);
-}
-
-struct emulated_wq_entry
-{
-    osal_work_func_t func{};
-    void*            arg{};
-    std::size_t      sequence{};
-};
-
 struct emulated_wq_obj
 {
-    emulated_wq_entry ring[OSAL_EMULATED_WQ_MAX_DEPTH];  ///< Static ring buffer.
-    std::size_t       capacity;
-    std::size_t       head;   ///< Next slot to dequeue from.
-    std::size_t       tail;   ///< Next slot to enqueue into.
-    std::size_t       count;  ///< Current number of items.
+    osal::work_item ring[OSAL_EMULATED_WQ_MAX_DEPTH];  ///< Static ring buffer.
+    wq_index        capacity;
+    wq_index        head;   ///< Next slot to dequeue from.
+    wq_index        tail;   ///< Next slot to enqueue into.
+    wq_index        count;  ///< Current number of items.
 
     osal::active_traits::thread_handle_t    worker;
     osal::active_traits::mutex_handle_t     mtx;
-    osal::active_traits::semaphore_handle_t not_empty;  ///< Counting sem — items available.
+    osal::active_traits::semaphore_handle_t not_empty;  ///< Binary wake token.
     osal::active_traits::condvar_handle_t   flush_cv;   ///< Broadcast when execution advances.
 
-    std::size_t submitted_sequence;  ///< Last sequence assigned to an accepted work item.
-    std::size_t completed_sequence;  ///< Last sequence that actually finished executing.
-    std::size_t active_sequence;     ///< Sequence currently executing on the worker (0 when idle).
-
-    bool stop;           ///< Destroy requested; protected by @ref mtx.
-    bool worker_active;  ///< A work item is currently executing; protected by @ref mtx.
+    unsigned            flush_distance{};
+    work_queue_progress progress;
+    bool                awake;  ///< A wake token is outstanding or the worker is draining.
+    bool                stop;   ///< Destroy requested, protected by mtx.
 };
 
-static emulated_wq_obj  emu_wq_pool[OSAL_EMULATED_WQ_POOL_SIZE];
-static std::atomic_bool emu_wq_used[OSAL_EMULATED_WQ_POOL_SIZE];
+static emulated_wq_obj emu_wq_pool[OSAL_EMULATED_WQ_POOL_SIZE]{};
+static emu_slot_pool<emu_wq_pool, osal::diagnostic_resource::emulated_work_queue> emu_wq_slots;
 
-static emulated_wq_obj* emu_wq_acquire() noexcept
+// The queue mutex serializes the transition to idle with every producer.
+static osal::result emu_wq_wake(emulated_wq_obj* wq) noexcept
 {
-    if constexpr (osal::diagnostics_enabled)
+    if (wq->awake)
     {
-        osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).set_capacity(OSAL_EMULATED_WQ_POOL_SIZE);
+        return osal::ok();
     }
-    for (std::size_t i = 0U; i < OSAL_EMULATED_WQ_POOL_SIZE; ++i)
-    {
-        if (!emu_wq_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            if constexpr (osal::diagnostics_enabled)
-            {
-                osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).acquire();
-            }
-            return &emu_wq_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_wq_release(emulated_wq_obj* p) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_WQ_POOL_SIZE; ++i)
-    {
-        if (&emu_wq_pool[i] == p)
-        {
-            if constexpr (osal::diagnostics_enabled)
-            {
-                osal::diagnostics(osal::diagnostic_resource::emulated_work_queue).release();
-            }
-            emu_wq_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
+    const auto status = osal_semaphore_give(&wq->not_empty);
+    wq->awake         = status.ok();
+    return status;
 }
 
 /// Worker thread entry — dequeue items and execute them.
@@ -118,41 +86,35 @@ static void wq_worker_entry(void* arg) noexcept
 {
     auto* wq = static_cast<emulated_wq_obj*>(arg);
 
-    while (true)
+    for (;;)
     {
-        // Block until an item is available.
-        osal_semaphore_take(&wq->not_empty, osal::WAIT_FOREVER);
-
-        osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-
-        if (wq->count == 0U && wq->stop)
+        osal::detail::require_sync("worker wake wait",
+                                   [&]() noexcept { return osal_semaphore_take(&wq->not_empty, osal::WAIT_FOREVER); });
+        osal::detail::require_sync("worker guard acquisition",
+                                   [&]() noexcept { return osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER); });
+        // Take only the next item so cancellation can still retire the suffix.
+        while (wq->count != 0U)
         {
-            osal_mutex_unlock(&wq->mtx);
-            break;
+            const auto entry = wq->ring[wq->head];
+            wq->head         = emu_wq_advance_index(wq->head, wq->capacity);
+            --wq->count;
+            osal::detail::require_ownership(osal_mutex_unlock(&wq->mtx));
+            entry.func(entry.arg);
+            osal::detail::require_sync("worker guard acquisition",
+                                       [&]() noexcept { return osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER); });
+            if (wq->progress.complete(wq->count, wq->flush_distance))
+            {
+                osal::detail::require_sync("worker flush broadcast",
+                                           [&]() noexcept { return osal_condvar_notify_all(&wq->flush_cv); });
+            }
         }
-
-        if (wq->count == 0U)
+        const bool stop = wq->stop;
+        wq->awake       = false;
+        osal::detail::require_ownership(osal_mutex_unlock(&wq->mtx));
+        if (stop)
         {
-            // Spurious wakeup (e.g. after cancel_all drained the sem).
-            osal_mutex_unlock(&wq->mtx);
-            continue;
+            return;
         }
-
-        const emulated_wq_entry entry = wq->ring[wq->head];
-        wq->head                      = emu_wq_advance_index(wq->head, wq->capacity);
-        --wq->count;
-        wq->worker_active   = true;
-        wq->active_sequence = entry.sequence;
-        osal_mutex_unlock(&wq->mtx);
-
-        entry.func(entry.arg);
-
-        osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-        wq->worker_active      = false;
-        wq->active_sequence    = 0U;
-        wq->completed_sequence = entry.sequence;
-        osal_condvar_notify_all(&wq->flush_cv);
-        osal_mutex_unlock(&wq->mtx);
     }
 }
 
@@ -169,8 +131,15 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
     {
         return osal::error_code::invalid_argument;
     }
+    if (handle->native)
+    {
+        return osal::error_code::already_exists;
+    }
 
-    auto* wq = emu_wq_acquire();
+#ifdef OSAL_WQ_NO_JOIN
+    return osal::error_code::not_supported;
+#endif
+    auto* wq = emu_wq_slots.acquire();
     if (!wq)
     {
         return osal::error_code::out_of_resources;
@@ -178,38 +147,37 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
 
     if (depth > OSAL_EMULATED_WQ_MAX_DEPTH) [[unlikely]]
     {
-        emu_wq_release(wq);
+        emu_wq_slots.release(wq);
         return osal::error_code::invalid_argument;
     }
 
-    wq->capacity           = depth;
-    wq->head               = 0U;
-    wq->tail               = 0U;
-    wq->count              = 0U;
-    wq->submitted_sequence = 0U;
-    wq->completed_sequence = 0U;
-    wq->active_sequence    = 0U;
-    wq->stop               = false;
-    wq->worker_active      = false;
+    wq->capacity       = static_cast<wq_index>(depth);
+    wq->awake          = false;
+    wq->flush_distance = 0U;
+    wq->head           = 0U;
+    wq->tail           = 0U;
+    wq->count          = 0U;
+    wq->progress       = {};
+    wq->stop           = false;
 
     if (!osal_mutex_create(&wq->mtx, false).ok())
     {
-        emu_wq_release(wq);
+        emu_wq_slots.release(wq);
         return osal::error_code::out_of_resources;
     }
 
-    if (!osal_semaphore_create(&wq->not_empty, 0U, static_cast<unsigned>(depth + 1U)).ok())
+    if (!osal_semaphore_create(&wq->not_empty, 0U, 1U).ok())
     {
-        osal_mutex_destroy(&wq->mtx);
-        emu_wq_release(wq);
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&wq->mtx));
+        emu_wq_slots.release(wq);
         return osal::error_code::out_of_resources;
     }
 
     if (!osal_condvar_create(&wq->flush_cv).ok())
     {
-        osal_semaphore_destroy(&wq->not_empty);
-        osal_mutex_destroy(&wq->mtx);
-        emu_wq_release(wq);
+        osal::detail::report_unchecked_failure("creation rollback", osal_semaphore_destroy(&wq->not_empty));
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&wq->mtx));
+        emu_wq_slots.release(wq);
         return osal::error_code::out_of_resources;
     }
 
@@ -217,10 +185,10 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
                             osal::AFFINITY_ANY, stack, static_cast<osal::stack_size_t>(stack_bytes), name)
              .ok())
     {
-        osal_condvar_destroy(&wq->flush_cv);
-        osal_semaphore_destroy(&wq->not_empty);
-        osal_mutex_destroy(&wq->mtx);
-        emu_wq_release(wq);
+        osal::detail::report_unchecked_failure("creation rollback", osal_condvar_destroy(&wq->flush_cv));
+        osal::detail::report_unchecked_failure("creation rollback", osal_semaphore_destroy(&wq->not_empty));
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&wq->mtx));
+        emu_wq_slots.release(wq);
         return osal::error_code::out_of_resources;
     }
 
@@ -238,17 +206,56 @@ osal::result osal_work_queue_destroy(osal::active_traits::work_queue_handle_t* h
     }
     auto* wq = static_cast<emulated_wq_obj*>(handle->native);
 
-    osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-    wq->stop = true;
-    osal_semaphore_give(&wq->not_empty);
-    osal_mutex_unlock(&wq->mtx);
+#if !defined(OSAL_WQ_NO_JOIN)
+    if (wq->worker.native && worker_is_current(&wq->worker))
+    {
+        return osal::error_code::not_supported;
+    }
+#endif
+    if (wq->worker.native)
+    {
+        if (auto status = osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER); !status.ok())
+        {
+            return status;
+        }
+        if (!wq->stop)
+        {
+            if (auto status = emu_wq_wake(wq); !status.ok())
+            {
+                osal::detail::require_ownership(osal_mutex_unlock(&wq->mtx));
+                return status;
+            }
+            wq->stop = true;
+        }
+        osal::detail::require_ownership(osal_mutex_unlock(&wq->mtx));
+        if (auto status = osal_thread_join(&wq->worker, osal::WAIT_FOREVER); !status.ok())
+        {
+            return status;
+        }
+    }
 
-    osal_thread_join(&wq->worker, osal::WAIT_FOREVER);
-
-    osal_condvar_destroy(&wq->flush_cv);
-    osal_semaphore_destroy(&wq->not_empty);
-    osal_mutex_destroy(&wq->mtx);
-    emu_wq_release(wq);
+    if (wq->flush_cv.native)
+    {
+        if (auto status = osal_condvar_destroy(&wq->flush_cv); !status.ok())
+        {
+            return status;
+        }
+    }
+    if (wq->not_empty.native)
+    {
+        if (auto status = osal_semaphore_destroy(&wq->not_empty); !status.ok())
+        {
+            return status;
+        }
+    }
+    if (wq->mtx.native)
+    {
+        if (auto status = osal_mutex_destroy(&wq->mtx); !status.ok())
+        {
+            return status;
+        }
+    }
+    emu_wq_slots.release(wq);
     handle->native = nullptr;
     return osal::ok();
 }
@@ -266,18 +273,28 @@ osal::result osal_work_queue_submit(osal::active_traits::work_queue_handle_t* ha
     }
     auto* wq = static_cast<emulated_wq_obj*>(handle->native);
 
-    osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
+    if (auto status = osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER); !status.ok())
+    {
+        return status;
+    }
+    const emu_scoped_unlock release{wq->mtx};
+    if (wq->stop)
+    {
+        return osal::error_code::not_initialized;
+    }
     if (wq->count >= wq->capacity)
     {
-        osal_mutex_unlock(&wq->mtx);
         return osal::error_code::overflow;
     }
-    const std::size_t sequence = ++wq->submitted_sequence;
-    wq->ring[wq->tail]         = emulated_wq_entry{func, arg, sequence};
-    wq->tail                   = emu_wq_advance_index(wq->tail, wq->capacity);
+    // The worker must acquire mtx before inspecting the ring.
+    if (auto status = emu_wq_wake(wq); !status.ok())
+    {
+        return status;
+    }
+    ++wq->progress.submitted;
+    wq->ring[wq->tail] = osal::work_item{func, arg};
+    wq->tail           = emu_wq_advance_index(wq->tail, wq->capacity);
     ++wq->count;
-    osal_semaphore_give(&wq->not_empty);
-    osal_mutex_unlock(&wq->mtx);
     return osal::ok();
 }
 
@@ -289,63 +306,48 @@ osal::result osal_work_queue_submit_from_isr(osal::active_traits::work_queue_han
     return osal::error_code::not_supported;
 }
 
-// Captures the last live work-item sequence at call time and waits until execution
-// reaches that frontier. Items canceled after the flush starts do not satisfy it.
+// Cancelled work retires after any already-running callback returns.
 osal::result osal_work_queue_flush(osal::active_traits::work_queue_handle_t* handle, osal::tick_t timeout) noexcept
 {
     if (!handle || !handle->native) [[unlikely]]
     {
         return osal::error_code::not_initialized;
     }
-    auto*              wq    = static_cast<emulated_wq_obj*>(handle->native);
-    const osal::tick_t start = (timeout == osal::WAIT_FOREVER) ? 0U : osal_clock_ticks();
-
-    osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-    std::size_t target_sequence = wq->completed_sequence;
-    if (wq->count != 0U)
+    auto* wq = static_cast<emulated_wq_obj*>(handle->native);
+#if !defined(OSAL_WQ_NO_JOIN)
+    if (wq->worker.native && worker_is_current(&wq->worker))
     {
-        const std::size_t last_pending_index = emu_wq_retreat_index(wq->tail, wq->capacity);
-        target_sequence                      = wq->ring[last_pending_index].sequence;
+        return osal::error_code::not_supported;
     }
-    else if (wq->worker_active)
-    {
-        target_sequence = wq->active_sequence;
-    }
+#endif
+    const emu_deadline deadline{timeout};
 
-    if (wq->completed_sequence >= target_sequence)
+    if (const auto locked = osal_mutex_lock(&wq->mtx, timeout); !locked.ok())
     {
-        osal_mutex_unlock(&wq->mtx);
-        return osal::ok();
+        return locked;
     }
-
-    while (wq->completed_sequence < target_sequence)
+    const emu_scoped_unlock release{wq->mtx};
+    const auto              target = wq->progress.submitted;
+    while (!wq->progress.reached(target))
     {
-        osal::tick_t remaining = osal::WAIT_FOREVER;
-        if (timeout != osal::WAIT_FOREVER)
+        const auto remaining = deadline.remaining();
+        if (remaining == osal::NO_WAIT)
         {
-            const osal::tick_t elapsed = osal_clock_ticks() - start;
-            if (elapsed >= timeout)
-            {
-                osal_mutex_unlock(&wq->mtx);
-                return osal::error_code::timeout;
-            }
-            remaining = timeout - elapsed;
+            return osal::error_code::timeout;
         }
 
+        work_queue_progress::register_flush(wq->flush_distance, target - wq->progress.retired);
         const osal::result r = osal_condvar_wait(&wq->flush_cv, &wq->mtx, remaining);
         if (!r.ok() && r != osal::error_code::timeout)
         {
-            osal_mutex_unlock(&wq->mtx);
             return r;
         }
     }
 
-    osal_mutex_unlock(&wq->mtx);
     return osal::ok();
 }
 
-// Atomically resets the ring buffer head/tail and drains the counting
-// semaphore so the worker will not wake for the discarded items.
+// Leave the single wake token with the worker, even if the ring becomes empty.
 osal::result osal_work_queue_cancel_all(osal::active_traits::work_queue_handle_t* handle) noexcept
 {
     if (!handle || !handle->native) [[unlikely]]
@@ -354,16 +356,26 @@ osal::result osal_work_queue_cancel_all(osal::active_traits::work_queue_handle_t
     }
     auto* wq = static_cast<emulated_wq_obj*>(handle->native);
 
-    osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-    const std::size_t drained = wq->count;
-    wq->head                  = 0U;
-    wq->tail                  = 0U;
-    wq->count                 = 0U;
-    for (std::size_t i = 0U; i < drained; ++i)
+    if (const auto locked = osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER); !locked.ok())
     {
-        osal_semaphore_try_take(&wq->not_empty);
+        return locked;
     }
-    osal_mutex_unlock(&wq->mtx);
+    const emu_scoped_unlock release{wq->mtx};
+    if (wq->stop)
+    {
+        return osal::error_code::not_initialized;
+    }
+    const std::size_t drained = wq->count;
+    if (wq->progress.cancel(drained) && wq->flush_distance != 0U)
+    {
+        // Retirement is committed. A sleeping flusher cannot depend on another submission.
+        osal::detail::require_sync("cancel flush broadcast",
+                                   [&]() noexcept { return osal_condvar_notify_all(&wq->flush_cv); });
+        wq->flush_distance = 0U;
+    }
+    wq->head  = 0U;
+    wq->tail  = 0U;
+    wq->count = 0U;
 
     return osal::ok();
 }
@@ -375,8 +387,11 @@ std::size_t osal_work_queue_pending(const osal::active_traits::work_queue_handle
         return 0U;
     }
     auto* wq = static_cast<emulated_wq_obj*>(handle->native);
-    osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER);
-    const std::size_t pending = wq->count;
-    osal_mutex_unlock(&wq->mtx);
+    if (!osal_mutex_lock(&wq->mtx, osal::WAIT_FOREVER).ok())
+    {
+        return 0U;
+    }
+    const emu_scoped_unlock release{wq->mtx};
+    const std::size_t       pending = wq->count;
     return pending;
 }

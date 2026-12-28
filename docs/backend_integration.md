@@ -558,7 +558,16 @@ does not deliver a callback or leave it running.
 ### Native timer reclamation boundary
 
 Check `osal::timer::can_reclaim_after_start` before choosing a transient timer
-lifetime. ThreadX, PX5, Micrium, ChibiOS, embOS, VxWorks, NuttX and both CMSIS
+lifetime. ThreadX requires the default timer thread. Build without
+`TX_TIMER_PROCESS_IN_ISR`. A close racing a callback can return `would_block`.
+Retry after the callback returns. The kernel must finish dispatch before
+the owning application releases its callback state.
+
+On NuttX enable LPWORK and use a kernel providing `work_cancel_sync`.
+Timer stop and close fence pending dispatch. Retry `would_block` after an
+executing callback returns. Work queues require task-context submission.
+
+PX5, Micrium, ChibiOS, embOS, VxWorks and both CMSIS
 ports currently retain started timer handles and slots permanently; even a
 failed start attempt crosses this conservative boundary. Stopping a timer is
 not proof that an already-dispatched callback has finished. Keep its wrapper
@@ -608,6 +617,12 @@ switching implementation for Cortex-M or RISC-V.
 ---
 
 ### SysTick integration — required user action
+
+On single-core Cortex-M, the backend saves and restores the interrupt mask
+around 64-bit tick reads and increments. Custom `OSAL_BM_IRQ_LOCK` and
+`OSAL_BM_IRQ_UNLOCK` hooks must mask the tick source, preserve nesting and
+work inside the tick ISR. Keep tick access out of non-maskable handlers.
+Hosted builds retain the atomic counter.
 
 The bare-metal backend provides **two** tick-advance symbols.  The user's
 SysTick handler (or equivalent) must call **exactly one** of them:

@@ -31,7 +31,7 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_wait_set` | no | no | no | yes | yes | yes | no | no | no | no | no | no | no | yes | yes | no | no |
 | `has_native_condvar` | no | yes | no | no | yes | yes | no | yes | yes | no | yes | no | yes | yes | yes | no | no |
 | `has_native_work_queue` | no | yes | no | no | no | no | no | no | yes | no | no | no | no | no | no | no | no |
-| `has_isr_work_queue_submit` | no | yes | no | no | no | no | no | no | yes | no | no | no | no | no | no | no | no |
+| `has_isr_work_queue_submit` | no | yes | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_native_memory_pool` | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | yes | yes |
 | `has_native_stream_buffer` | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
 | `has_isr_stream_buffer` | std::atomic<std::size_t>::is_always_lock_free | std::atomic<std::size_t>::is_always_lock_free | no | no | no | no | no | no | no | no | no | no | no | no | no | no | no |
@@ -43,7 +43,7 @@ This reference is generated from `capabilities.hpp`. `yes` and `no` are compile-
 | `has_monotonic_clock` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes |
 | `has_system_clock` | no | no | no | no | yes | yes | no | no | yes | no | no | no | yes | yes | yes | no | no |
 | `has_high_resolution` | no | config-dependent (yes/no) | no | no | yes | yes | no | no | yes | no | yes | yes | yes | yes | yes | no | no |
-| `can_reclaim_after_start` | yes | config-dependent (no/yes) | no | no | yes | yes | yes | no | no | no | no | no | yes | yes | yes | no | no |
+| `can_reclaim_after_start` | yes | config-dependent (no/yes) | yes | no | yes | yes | yes | no | yes | no | no | no | yes | yes | yes | no | no |
 | `queue_max_item_bytes` | unbounded | unbounded | 64 B | 64 B | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | unbounded | 4 B | unbounded |
 | `supports_explicit_mutex_protocol_none` | no | no | no | no | yes | yes | no | no | no | no | no | no | no | no | no | no | no |
 | `has_priority_ceiling` | no | no | no | no | yes | yes | no | no | no | no | no | no | no | no | no | no | no |

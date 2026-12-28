@@ -27,6 +27,7 @@
 #endif
 #include <osal/osal.hpp>
 #include "../common/backend_timeout_adapter.hpp"
+#include "../common/pthread_queue_wait.hpp"
 #include "../common/posix/posix_mutex_policy.hpp"
 #include "../common/posix/posix_thread_attributes.hpp"
 
@@ -136,12 +137,18 @@ template<typename NativeThreadId>
 int cond_init_monotonic(pthread_cond_t* cond) noexcept
 {
     pthread_condattr_t attr{};
-    pthread_condattr_init(&attr);
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    const int rc = pthread_cond_init(cond, &attr);
+    const int          initialized = pthread_condattr_init(&attr);
+    if (initialized != 0)
+    {
+        return initialized;
+    }
+    const int clock_status = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    const int rc           = clock_status == 0 ? pthread_cond_init(cond, &attr) : clock_status;
     pthread_condattr_destroy(&attr);
     return rc;
 }
+
+#include "../common/posix/queue_lifetime.inl"
 
 struct linux_thread_ctx
 {
@@ -164,6 +171,8 @@ void* linux_thread_entry(void* raw) noexcept
 
 struct linux_queue_obj
 {
+    queue_lifetime          lifetime;
+    unsigned                sleepers{};
     mutable pthread_mutex_t mutex;
     pthread_cond_t          not_full;
     pthread_cond_t          not_empty;
@@ -180,7 +189,7 @@ struct linux_timer_ctx
     pthread_t             watcher;
     std::atomic<bool>     running;
     std::atomic<bool>     release_from_watcher;
-    bool                  watcher_started;
+    std::atomic<bool>     watcher_started;
     bool                  auto_reload;
     struct itimerspec     spec;
 };
@@ -247,6 +256,13 @@ struct linux_wait_set_obj
 {
     int epfd;
 };
+
+[[nodiscard]] osal::result queue_wait(linux_queue_obj& queue, bool sending, osal::tick_t ticks) noexcept
+{
+    return osal::detail::lock_ready_queue(queue, sending, ticks, ms_to_abs_timespec,
+                                          [](pthread_mutex_t* mutex, const timespec& deadline, osal::tick_t) noexcept
+                                          { return pthread_mutex_clocklock(mutex, CLOCK_MONOTONIC, &deadline); });
+}
 
 }  // namespace
 
@@ -394,7 +410,10 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* const thread_id = static_cast<pthread_t*>(handle->native);
-        pthread_detach(*thread_id);
+        if (pthread_detach(*thread_id) != 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete thread_id;
         handle->native = nullptr;
         return osal::ok();
@@ -604,11 +623,14 @@ extern "C"
     void osal_thread_sleep_ms(std::uint32_t ms) noexcept
     {
         const auto nanoseconds = static_cast<std::int64_t>(ms % 1000U) * kNanosecondsPerMillisecond;
-        const struct timespec ts
+        struct timespec ts
         {
             static_cast<time_t>(ms / 1000U), static_cast<decltype(timespec{}.tv_nsec)>(nanoseconds),
         };
-        nanosleep(&ts, nullptr);
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+        {
+            // Resume the unslept portion after a handled signal.
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -651,6 +673,11 @@ extern "C"
         if (t == osal::NO_WAIT)
         {
             return osal::detail::pthread_mutex_status(pthread_mutex_trylock(m));
+        }
+        const int immediate = pthread_mutex_trylock(m);
+        if (immediate != EBUSY)
+        {
+            return osal::detail::pthread_mutex_status(immediate);
         }
         const struct timespec abs = ms_to_abs_timespec(t);
         return osal::detail::pthread_mutex_status(pthread_mutex_clocklock(m, CLOCK_MONOTONIC, &abs));
@@ -702,7 +729,14 @@ extern "C"
         {
             return osal::ok();
         }
-        sem_destroy(&static_cast<posix_bounded_semaphore*>(handle->native)->sem);
+        if (sem_destroy(&static_cast<posix_bounded_semaphore*>(handle->native)->sem) != 0)
+        {
+            if (errno == EBUSY)
+            {
+                return osal::error_code::would_block;
+            }
+            return errno == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
+        }
         delete static_cast<posix_bounded_semaphore*>(handle->native);
         handle->native = nullptr;
         return osal::ok();
@@ -742,11 +776,23 @@ extern "C"
                     break;
                 }
             }
-            return (rc == 0) ? osal::ok() : osal::error_code::unknown;
+            if (rc == 0)
+            {
+                return osal::ok();
+            }
+            return errno == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
         }
         if (t == osal::NO_WAIT)
         {
-            return (bounded_sem_complete(s, sem_trywait(&s->sem)) == 0) ? osal::ok() : osal::error_code::would_block;
+            return bounded_sem_poll(s);
+        }
+        if (bounded_sem_complete(s, sem_trywait(&s->sem)) == 0)
+        {
+            return osal::ok();
+        }
+        if (errno != EAGAIN && errno != EINTR)
+        {
+            return errno == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
         }
         const struct timespec abs = ms_to_abs_timespec(t);
         int                   rc{0};
@@ -762,7 +808,7 @@ extern "C"
         {
             return osal::error_code::timeout;
         }
-        return osal::error_code::unknown;
+        return errno == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* h) noexcept
@@ -774,14 +820,24 @@ extern "C"
     osal::result osal_queue_create(osal::active_traits::queue_handle_t* handle, void* buf, std::size_t item_sz,
                                    std::size_t cap) noexcept
     {
+        if (handle == nullptr || buf == nullptr || item_sz == 0U || cap == 0U)
+        {
+            return osal::error_code::invalid_argument;
+        }
+        if (handle->native != nullptr)
+        {
+            return osal::error_code::already_exists;
+        }
         auto* q = new (std::nothrow) linux_queue_obj{};
         if (q == nullptr)
         {
             return osal::error_code::out_of_resources;
         }
-        pthread_mutex_init(&q->mutex, nullptr);
-        cond_init_monotonic(&q->not_full);
-        cond_init_monotonic(&q->not_empty);
+        if (!q->lifetime.init(q->mutex, q->not_full, q->not_empty))
+        {
+            delete q;
+            return osal::error_code::out_of_resources;
+        }
         q->buf       = static_cast<std::uint8_t*>(buf);
         q->item_size = item_sz;
         q->capacity  = cap;
@@ -797,9 +853,10 @@ extern "C"
             return osal::ok();
         }
         auto* q = static_cast<linux_queue_obj*>(handle->native);
-        pthread_cond_destroy(&q->not_full);
-        pthread_cond_destroy(&q->not_empty);
-        pthread_mutex_destroy(&q->mutex);
+        if (!q->lifetime.release(q->mutex, q->not_full, q->not_empty))
+        {
+            return osal::error_code::unknown;
+        }
         delete q;
         handle->native = nullptr;
         return osal::ok();
@@ -812,32 +869,20 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* q = static_cast<linux_queue_obj*>(handle->native);
-        pthread_mutex_lock(&q->mutex);
-        while (q->count >= q->capacity)
+        if (const auto status = queue_wait(*q, true, t); !status.ok())
         {
-            if (t == osal::NO_WAIT)
-            {
-                pthread_mutex_unlock(&q->mutex);
-                return osal::error_code::would_block;
-            }
-            if (t == osal::WAIT_FOREVER)
-            {
-                pthread_cond_wait(&q->not_full, &q->mutex);
-            }
-            else
-            {
-                const struct timespec abs = ms_to_abs_timespec(t);
-                if (pthread_cond_timedwait(&q->not_full, &q->mutex, &abs) == ETIMEDOUT)
-                {
-                    pthread_mutex_unlock(&q->mutex);
-                    return osal::error_code::timeout;
-                }
-            }
+            return status;
         }
         std::memcpy(q->buf + q->tail * q->item_size, item, q->item_size);
-        q->tail = (q->tail + 1U) % q->capacity;
+        if (++q->tail == q->capacity)
+        {
+            q->tail = 0U;
+        }
         q->count++;
-        pthread_cond_signal(&q->not_empty);
+        if (q->sleepers != 0U)
+        {
+            pthread_cond_signal(&q->not_empty);
+        }
         pthread_mutex_unlock(&q->mutex);
         return osal::ok();
     }
@@ -854,32 +899,20 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* q = static_cast<linux_queue_obj*>(handle->native);
-        pthread_mutex_lock(&q->mutex);
-        while (q->count == 0)
+        if (const auto status = queue_wait(*q, false, t); !status.ok())
         {
-            if (t == osal::NO_WAIT)
-            {
-                pthread_mutex_unlock(&q->mutex);
-                return osal::error_code::would_block;
-            }
-            if (t == osal::WAIT_FOREVER)
-            {
-                pthread_cond_wait(&q->not_empty, &q->mutex);
-            }
-            else
-            {
-                const struct timespec abs = ms_to_abs_timespec(t);
-                if (pthread_cond_timedwait(&q->not_empty, &q->mutex, &abs) == ETIMEDOUT)
-                {
-                    pthread_mutex_unlock(&q->mutex);
-                    return osal::error_code::timeout;
-                }
-            }
+            return status;
         }
         std::memcpy(item, q->buf + q->head * q->item_size, q->item_size);
-        q->head = (q->head + 1U) % q->capacity;
+        if (++q->head == q->capacity)
+        {
+            q->head = 0U;
+        }
         q->count--;
-        pthread_cond_signal(&q->not_full);
+        if (q->sleepers != 0U)
+        {
+            pthread_cond_signal(&q->not_full);
+        }
         pthread_mutex_unlock(&q->mutex);
         return osal::ok();
     }
@@ -896,11 +929,9 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* q = static_cast<linux_queue_obj*>(handle->native);
-        pthread_mutex_lock(&q->mutex);
-        if (q->count == 0)
+        if (const auto status = queue_wait(*q, false, osal::NO_WAIT); !status.ok())
         {
-            pthread_mutex_unlock(&q->mutex);
-            return osal::error_code::would_block;
+            return status;
         }
         std::memcpy(item, q->buf + q->head * q->item_size, q->item_size);
         pthread_mutex_unlock(&q->mutex);
@@ -994,6 +1025,10 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* const ctx = static_cast<linux_timer_ctx*>(handle->native);
+        // A first expiration can destroy the timer from its watcher. Snapshot
+        // the syscall inputs before publishing the watcher ID to that callback.
+        const int  fd   = ctx->timerfd;
+        const auto spec = ctx->spec;
         if (!ctx->running.load(std::memory_order_acquire))
         {
             if (ctx->watcher_started)
@@ -1006,9 +1041,9 @@ extern "C"
                 ctx->running.store(false, std::memory_order_release);
                 return osal::error_code::out_of_resources;
             }
-            ctx->watcher_started = true;
+            ctx->watcher_started.store(true, std::memory_order_release);
         }
-        return (timerfd_settime(ctx->timerfd, 0, &ctx->spec, nullptr) == 0) ? osal::ok() : osal::error_code::unknown;
+        return (timerfd_settime(fd, 0, &spec, nullptr) == 0) ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_timer_stop(osal::active_traits::timer_handle_t* handle) noexcept
@@ -1026,11 +1061,7 @@ extern "C"
 
     osal::result osal_timer_reset(osal::active_traits::timer_handle_t* h) noexcept
     {
-        const osal::result stopped = osal_timer_stop(h);
-        if (!stopped.ok())
-        {
-            return stopped;
-        }
+        // timerfd_settime replaces an existing arm and discards unread expirations.
         return osal_timer_start(h);
     }
 
@@ -1196,7 +1227,7 @@ extern "C"
 
         const int to_ms = osal::detail::backend_timeout_adapter::to_poll_timeout_ms(timeout);
 
-        struct epoll_event events[OSAL_WAIT_SET_MAX_ENTRIES]{};
+        struct epoll_event events[OSAL_WAIT_SET_MAX_ENTRIES];  // epoll fills the returned prefix.
         const int max = static_cast<int>(max_ready < OSAL_WAIT_SET_MAX_ENTRIES ? max_ready : OSAL_WAIT_SET_MAX_ENTRIES);
         const int rc  = epoll_wait(ws->epfd, events, max, to_ms);
         if (rc < 0)

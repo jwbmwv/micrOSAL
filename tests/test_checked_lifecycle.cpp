@@ -11,9 +11,9 @@
 #include <atomic>
 #endif
 
-#if defined(OSAL_BACKEND_THREADX) || defined(OSAL_BACKEND_PX5) || defined(OSAL_BACKEND_MICRIUM) ||   \
-    defined(OSAL_BACKEND_CHIBIOS) || defined(OSAL_BACKEND_EMBOS) || defined(OSAL_BACKEND_VXWORKS) || \
-    defined(OSAL_BACKEND_NUTTX) || defined(OSAL_BACKEND_CMSIS_RTOS) || defined(OSAL_BACKEND_CMSIS_RTOS2)
+#if defined(OSAL_BACKEND_PX5) || defined(OSAL_BACKEND_MICRIUM) || defined(OSAL_BACKEND_CHIBIOS) ||      \
+    defined(OSAL_BACKEND_EMBOS) || defined(OSAL_BACKEND_VXWORKS) || defined(OSAL_BACKEND_CMSIS_RTOS) || \
+    defined(OSAL_BACKEND_CMSIS_RTOS2)
 static_assert(!osal::timer::can_reclaim_after_start);
 #elif defined(OSAL_BACKEND_ZEPHYR)
 #if defined(CONFIG_SMP) && CONFIG_SMP

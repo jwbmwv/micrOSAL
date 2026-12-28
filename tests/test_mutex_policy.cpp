@@ -45,7 +45,13 @@ TEST_CASE("robust mutex reports acquired owner death and supports repair")
     std::thread       owner{[&] { acquired.store(mutex.checked_lock().ok()); }};
     owner.join();
     REQUIRE(acquired.load());
-    osal::mutex::checked_lock_guard guard{mutex};
+    osal::milliseconds timeout{-1};
+    SUBCASE("blocking acquisition") {}
+    SUBCASE("finite acquisition fast path")
+    {
+        timeout = osal::milliseconds{100};
+    }
+    osal::mutex::checked_lock_guard guard{mutex, timeout};
     REQUIRE(guard.status() == osal::error_code::owner_died);
     REQUIRE(guard.owns_lock());
     REQUIRE(mutex.consistent().ok());

@@ -43,6 +43,60 @@ Detach is backend-dependent. Zephyr, ThreadX, PX5, Micrium, and embOS return
 destroying the wrapper or caller-owned stack. On ports supporting detach,
 caller-owned stack storage must still outlive the detached thread.
 
+### Joining and shutdown
+
+Give a long-running entry a stop signal and wake any blocking wait before
+joining. A join can wait forever if the entry never returns. A failed join
+retains ownership. Keep the stack and argument alive and check the result
+before reusing either. Check `thread::supports_timed_join` before relying on
+a deadline.
+
+ThreadX and PX5 poll for normal completion, sleeping one tick between checks.
+Micrium waits for the entry to return before deleting the parked task.
+VxWorks requires the native `taskWait` API. CMSIS-RTOS v1 lacks a join
+operation. ChibiOS requires `CH_CFG_USE_WAITEXIT` for join. The latter two
+configurations reject emulated work-queue creation when join is unavailable.
+
+### Read and write guards
+
+Check `rwlock::valid()` before first use. A constructed read or write guard
+owns its lock. An unrecoverable acquisition error invokes the synchronization
+hook before protected code can run. A release error invokes the same hook
+without repeating the unlock. Use explicit checked operations when the
+caller needs to handle failure and retain ownership for a retry.
+
+### Work queues
+
+1. Stop producers and serialize shutdown with all other queue operations.
+   A callback must return to its worker. Never flush or shut down that
+   worker from the callback itself. Self-call detection on FreeRTOS needs
+   `INCLUDE_xTaskGetCurrentTaskHandle`.
+2. Call `shutdown()` from the owner. On pthread and shared emulated queues
+   it drains accepted, uncancelled work and joins the worker before releasing
+   resources. A separate flush is unnecessary. A blocked callback can delay
+   shutdown indefinitely.
+3. Check the result. After a join failure the queue remains owned and stopped.
+   Keep its wrapper, stack and callback arguments alive and retry shutdown.
+   `valid()` indicates ownership and does not imply that submission is open.
+   Successful shutdown is idempotent.
+
+When cancellation satisfies a pending flush, pthread and shared emulated
+queues broadcast while holding the queue mutex. After a transient failure
+they retry the broadcast once, including when some waiters already woke.
+Waiters recheck their snapshots. A persistent failure invokes
+[platform recovery](RELEASE_CONTRACT.md#platform-recovery-for-synchronization-failures)
+without waiting for a later submission.
+
+### Timer callback lifetime
+
+Stopping a timer can leave an in-flight callback. Check
+`timer::can_reclaim_after_start` before choosing a short-lived timer.
+Where it is false, even an attempted start can require application-lifetime
+storage for the timer and callback arguments. Where it is true, serialize
+control operations and check `close()` before freeing callback state.
+After a watcher join failure, retain the timer and retry close. See the
+[release contract](RELEASE_CONTRACT.md) for backend-specific restrictions.
+
 ---
 
 ## Priority Model
@@ -186,7 +240,7 @@ into a smaller set of storage models.
 | CMSIS-RTOS2 | Wrapper slot + native OS-managed objects | Depends on the underlying CMSIS port; memory-pool backing storage stays caller-supplied | MicrOSAL keeps fixed tracking slots, but queues/mutexes/timers/event flags are created through `os*New` APIs. |
 | POSIX | Heap-backed wrapper objects for many control primitives | Optional thread / work-queue stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | The backend heap-allocates pthread / semaphore / timer / wait-set wrapper objects with `new`, even though several higher-level OSAL containers still embed their own payload storage. |
 | Linux | Heap-backed wrapper objects for many control primitives | Optional thread / work-queue stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | Same model as POSIX, with Linux-specific control objects such as `timerfd` / `epoll` wrappers allocated on the heap. |
-| NuttX | Heap-backed wrapper objects for many control primitives | Optional thread stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | NuttX uses native `work_queue()` API (LPWORK/HPWORK) for work queues, with ISR-safe submission support. Other control objects use the POSIX-style wrapper model. |
+| NuttX | Heap-backed wrapper objects for many control primitives | Optional thread stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | NuttX uses native `work_queue()` API (LPWORK/HPWORK) for work queues, with task-only submission and mutex-protected slots. Other control objects use the POSIX-style wrapper model. |
 | QNX | Heap-backed wrapper objects for many control primitives | Optional thread stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | Same general model as the POSIX-family backends. |
 | RTEMS | Heap-backed wrapper objects for many control primitives | Optional thread stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | RTEMS currently builds through the shared POSIX-family backend implementation. |
 | INTEGRITY | Heap-backed wrapper objects for many control primitives | Optional thread stack storage; payload storage for fixed-storage wrappers such as `queue<T,N>` and `memory_pool` | INTEGRITY currently builds through the shared POSIX-family backend implementation. |
@@ -296,8 +350,7 @@ during initialisation for manual overflow detection.
 
 ## Common Pitfalls
 
-1. **Calling `join()` from the thread itself** — deadlock.  Check the handle
-   before calling join.
+1. **Self-join** can fail or deadlock. Have a different thread join the worker.
 
 2. **Destroying an `osal::mutex` while locked** — undefined behaviour on all
    backends.  Always `unlock()` before `destroy()`.
@@ -306,7 +359,7 @@ during initialisation for manual overflow detection.
    will climb until the next `take()`.  Size counting semaphores by the
    maximum burst depth.
 
-4. **Queue full in ISR** — `send_isr` returns `would_block`; the ISR cannot
+4. **Queue full in ISR** — `send_isr` returns `false`; the ISR cannot
    block.  Size the queue appropriately or discard with a counter.
 
 5. **Using `queue<T,N>` with non-trivially-copyable T** — compile error via

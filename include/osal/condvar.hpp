@@ -104,14 +104,20 @@ public:
 
     /// @brief Destroys the condition variable if initialization succeeded.
     /// @details No threads may be waiting on it when its lifetime ends.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~condvar() noexcept
     {
-        if (valid_)
+        if (!close().ok())
         {
-            (void)osal_condvar_destroy(&handle_);
-            valid_ = false;
+            detail::fatal("osal::condvar destruction failed");
         }
     }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept { return detail::close_owned<osal_condvar_destroy>(valid_, handle_); }
 
     /// @brief Copy construction is disabled; the native handle has one owner.
     condvar(const condvar&) = delete;
@@ -290,8 +296,8 @@ public:
 
     // ---- query -------------------------------------------------------------
 
-    /// @brief Returns true if the condition variable was successfully created.
-    /// @return true if backend initialization succeeded.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
 private:

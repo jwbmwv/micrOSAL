@@ -36,13 +36,17 @@
 namespace  // anonymous — internal to the including TU
 {
 
+struct nuttx_work_queue_obj;
 struct nuttx_work_item
 {
-    struct work_s    work;       ///< NuttX work structure.
-    osal_work_func_t func;       ///< OSAL work function.
-    void*            arg;        ///< OSAL work argument.
-    bool             pending;    ///< Item is queued.
-    bool             allocated;  ///< Slot is in use.
+    nuttx_work_queue_obj* owner;
+    bool                  cancelling;
+    pthread_t             runner;
+    struct work_s         work;       ///< NuttX work structure.
+    osal_work_func_t      func;       ///< OSAL work function.
+    void*                 arg;        ///< OSAL work argument.
+    bool                  pending;    ///< Item is queued.
+    bool                  allocated;  ///< Slot is in use.
 };
 
 struct nuttx_work_queue_obj
@@ -51,7 +55,8 @@ struct nuttx_work_queue_obj
     mutex_t         lock;           ///< Protects item array.
     int             queue_id;       ///< NuttX work queue ID (HPWORK/LPWORK).
     std::size_t     pending_count;  ///< Number of pending items.
-    bool            valid;          ///< Queue is initialized.
+    std::size_t     depth;
+    bool            valid;  ///< Queue is initialized.
 };
 
 static nuttx_work_queue_obj nuttx_wq_pool[OSAL_NUTTX_MAX_WORK_QUEUES];
@@ -84,16 +89,21 @@ static void nuttx_wq_release(nuttx_work_queue_obj* p) noexcept
 static void nuttx_work_trampoline(void* arg) noexcept
 {
     auto* item = static_cast<nuttx_work_item*>(arg);
-    if (!item || !item->func)
+    auto* wq   = item->owner;
+    nxmutex_lock(&wq->lock);
+    if (item->cancelling)
     {
+        nxmutex_unlock(&wq->lock);
         return;
     }
-
-    // Call the OSAL work function.
-    item->func(item->arg);
-
-    // Mark as no longer pending (the NuttX work system has dequeued it).
+    item->runner  = pthread_self();
     item->pending = false;
+    --wq->pending_count;
+    nxmutex_unlock(&wq->lock);
+    item->func(item->arg);
+    nxmutex_lock(&wq->lock);
+    item->allocated = false;
+    nxmutex_unlock(&wq->lock);
 }
 
 }  // anonymous namespace
@@ -108,6 +118,10 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
         return osal::error_code::invalid_argument;
     }
 
+    if (handle->native)
+    {
+        return osal::error_code::already_exists;
+    }
     auto* wq = nuttx_wq_acquire();
     if (!wq)
     {
@@ -124,12 +138,15 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
     // Initialize item pool.
     for (auto& item : wq->items)
     {
-        item.func      = nullptr;
-        item.arg       = nullptr;
-        item.pending   = false;
-        item.allocated = false;
+        item.cancelling = false;
+        item.owner      = wq;
+        item.func       = nullptr;
+        item.arg        = nullptr;
+        item.pending    = false;
+        item.allocated  = false;
     }
 
+    wq->depth         = depth;
     wq->queue_id      = LPWORK;  // Use low-priority work queue.
     wq->pending_count = 0;
     wq->valid         = true;
@@ -138,7 +155,7 @@ osal::result osal_work_queue_create(osal::active_traits::work_queue_handle_t* ha
     return osal::ok();
 }
 
-// Cancels all pending work items and releases the queue.
+// Producers must be quiescent before draining the shared kernel queue.
 osal::result osal_work_queue_destroy(osal::active_traits::work_queue_handle_t* handle) noexcept
 {
     if (!handle || !handle->native)
@@ -152,22 +169,15 @@ osal::result osal_work_queue_destroy(osal::active_traits::work_queue_handle_t* h
         return osal::ok();
     }
 
-    // Cancel all pending work items.
-    nxmutex_lock(&wq->lock);
-    for (auto& item : wq->items)
+    if (auto status = osal_work_queue_flush(handle, osal::WAIT_FOREVER); !status.ok())
     {
-        if (item.allocated && item.pending)
-        {
-            work_cancel(wq->queue_id, &item.work);
-            item.pending = false;
-        }
-        item.allocated = false;
+        return status;
     }
-    wq->pending_count = 0;
-    wq->valid         = false;
-    nxmutex_unlock(&wq->lock);
-
-    nxmutex_destroy(&wq->lock);
+    if (nxmutex_destroy(&wq->lock) < 0)
+    {
+        return osal::error_code::unknown;
+    }
+    wq->valid = false;
     nuttx_wq_release(wq);
     handle->native = nullptr;
 
@@ -192,8 +202,9 @@ osal::result osal_work_queue_submit(osal::active_traits::work_queue_handle_t* ha
 
     // Find a free item slot.
     nuttx_work_item* item = nullptr;
-    for (auto& it : wq->items)
+    for (std::size_t i = 0; i < wq->depth; ++i)
     {
+        auto& it = wq->items[i];
         if (!it.allocated)
         {
             item            = &it;
@@ -230,16 +241,15 @@ osal::result osal_work_queue_submit(osal::active_traits::work_queue_handle_t* ha
     return osal::ok();
 }
 
-// NuttX work_queue() is ISR-safe, so this is identical to regular submit.
-osal::result osal_work_queue_submit_from_isr(osal::active_traits::work_queue_handle_t* handle, osal_work_func_t func,
-                                             void* arg) noexcept
+// Slot bookkeeping takes a task mutex, even though work_queue itself is ISR-safe.
+osal::result osal_work_queue_submit_from_isr(osal::active_traits::work_queue_handle_t*, osal_work_func_t,
+                                             void*) noexcept
 {
-    // NuttX work_queue() is safe to call from ISR context.
-    return osal_work_queue_submit(handle, func, arg);
+    return osal::error_code::not_supported;
 }
 
 osal::result osal_work_queue_flush(osal::active_traits::work_queue_handle_t* handle,
-                                   osal::tick_t /*timeout_ticks*/) noexcept
+                                   osal::tick_t                              timeout_ticks) noexcept
 {
     if (!handle || !handle->native)
     {
@@ -252,34 +262,42 @@ osal::result osal_work_queue_flush(osal::active_traits::work_queue_handle_t* han
         return osal::error_code::not_initialized;
     }
 
-    // Poll until all items are no longer pending.
-    // Note: NuttX doesn't provide a native "drain" API for work_queue(),
-    // so we poll. This is not ideal but safe.
-    constexpr int max_iterations = 1000;
-    for (int i = 0; i < max_iterations; ++i)
+    const auto start = osal_clock_ticks();
+    for (;;)
     {
-        nxmutex_lock(&wq->lock);
-        bool any_pending = false;
-        for (const auto& item : wq->items)
+        const int locked = nxmutex_trylock(&wq->lock);
+        if (locked == 0)
         {
-            if (item.allocated && item.pending)
+            bool busy = false;
+            for (const auto& item : wq->items)
             {
-                any_pending = true;
-                break;
+                if (item.allocated)
+                {
+                    if (!item.pending && pthread_equal(item.runner, pthread_self()))
+                    {
+                        nxmutex_unlock(&wq->lock);
+                        return osal::error_code::not_supported;
+                    }
+                    busy = true;
+                }
+            }
+            nxmutex_unlock(&wq->lock);
+            if (!busy)
+            {
+                return osal::ok();
             }
         }
-        nxmutex_unlock(&wq->lock);
-
-        if (!any_pending)
+        else if (locked != -EBUSY && locked != -EAGAIN)
         {
-            return osal::ok();
+            return osal::error_code::unknown;
         }
-
-        // Yield to allow work items to execute.
-        sched_yield();
+        if (timeout_ticks != osal::WAIT_FOREVER &&
+            static_cast<osal::tick_t>(osal_clock_ticks() - start) >= timeout_ticks)
+        {
+            return osal::error_code::timeout;
+        }
+        osal_thread_sleep_ms(1U);
     }
-
-    return osal::error_code::timeout;
 }
 
 osal::result osal_work_queue_cancel_all(osal::active_traits::work_queue_handle_t* handle) noexcept
@@ -300,12 +318,23 @@ osal::result osal_work_queue_cancel_all(osal::active_traits::work_queue_handle_t
     {
         if (item.allocated && item.pending)
         {
-            work_cancel(wq->queue_id, &item.work);
+            // work_cancel alone may report success after dequeue. Pin the
+            // slot and let an already-dispatched trampoline observe cancellation.
+            item.cancelling = true;
+            nxmutex_unlock(&wq->lock);
+            const int status = work_cancel_sync(wq->queue_id, &item.work);
+            nxmutex_lock(&wq->lock);
+            item.cancelling = false;
+            if (status < 0 && status != -ENOENT)
+            {
+                nxmutex_unlock(&wq->lock);
+                return osal::error_code::unknown;
+            }
+            --wq->pending_count;
             item.pending   = false;
             item.allocated = false;
         }
     }
-    wq->pending_count = 0;
     nxmutex_unlock(&wq->lock);
 
     return osal::ok();
@@ -325,14 +354,7 @@ std::size_t osal_work_queue_pending(const osal::active_traits::work_queue_handle
     }
 
     nxmutex_lock(const_cast<mutex_t*>(&wq->lock));
-    std::size_t count = 0;
-    for (const auto& item : wq->items)
-    {
-        if (item.allocated && item.pending)
-        {
-            ++count;
-        }
-    }
+    const auto count = wq->pending_count;
     nxmutex_unlock(const_cast<mutex_t*>(&wq->lock));
 
     return count;

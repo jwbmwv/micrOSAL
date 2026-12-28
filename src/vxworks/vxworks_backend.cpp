@@ -28,6 +28,8 @@
 #include "../common/priority_mapping.hpp"
 
 #include <vxWorks.h>
+#include <objLib.h>
+#include <errnoLib.h>
 #include <taskLib.h>
 #include <semLib.h>
 #include <msgQLib.h>
@@ -45,6 +47,16 @@
 
 namespace
 {
+osal::result vx_wait_error() noexcept
+{
+    const int code = errnoGet();
+    if (code == S_objLib_OBJ_UNAVAILABLE)
+    {
+        return osal::error_code::would_block;
+    }
+    return code == S_objLib_OBJ_TIMEOUT ? osal::error_code::timeout : osal::error_code::unknown;
+}
+
 struct vx_sem_slot
 {
     std::atomic<bool>     used{};
@@ -259,15 +271,30 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout*/) noexcept
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
     {
-        // VxWorks does not have taskJoin; delete the task.
+        return taskIdSelf() == reinterpret_cast<intptr_t>(h->native);
+    }
+
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
+    {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
         const int tid = static_cast<int>(reinterpret_cast<intptr_t>(handle->native));
-        taskDelete(tid);
+        if (taskWait(tid, WAIT_FOREVER) != OK)
+        {
+            return osal::error_code::unknown;
+        }
         handle->native = nullptr;
         return osal::ok();
     }
@@ -350,7 +377,10 @@ extern "C"
         {
             return osal::ok();
         }
-        semDelete(static_cast<SEM_ID>(handle->native));
+        if (semDelete(static_cast<SEM_ID>(handle->native)) != OK)
+        {
+            return osal::error_code::unknown;
+        }
         handle->native = nullptr;
         return osal::ok();
     }
@@ -362,7 +392,7 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         const STATUS rc = semTake(static_cast<SEM_ID>(handle->native), to_vx_ticks(timeout_ticks));
-        return (rc == OK) ? osal::ok() : osal::error_code::timeout;
+        return (rc == OK) ? osal::ok() : vx_wait_error();
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept
@@ -475,7 +505,7 @@ extern "C"
         {
             vx_sem_find(static_cast<SEM_ID>(handle->native))->count.fetch_sub(1U, std::memory_order_relaxed);
         }
-        return (rc == OK) ? osal::ok() : osal::error_code::timeout;
+        return (rc == OK) ? osal::ok() : vx_wait_error();
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -541,7 +571,7 @@ extern "C"
         auto*        slot = static_cast<vx_queue_slot*>(handle->native);
         const STATUS rc   = msgQSend(slot->id, const_cast<char*>(static_cast<const char*>(item)),
                                      static_cast<UINT>(slot->item_size), to_vx_ticks(timeout_ticks), MSG_PRI_NORMAL);
-        return (rc == OK) ? osal::ok() : osal::error_code::timeout;
+        return (rc == OK) ? osal::ok() : vx_wait_error();
     }
 
     osal::result osal_queue_send_isr(osal::active_traits::queue_handle_t* handle, const void* item) noexcept
@@ -559,7 +589,7 @@ extern "C"
         auto*     slot = static_cast<vx_queue_slot*>(handle->native);
         const int rc   = msgQReceive(slot->id, static_cast<char*>(item), static_cast<UINT>(slot->item_size),
                                      to_vx_ticks(timeout_ticks));
-        return (rc != ERROR) ? osal::ok() : osal::error_code::timeout;
+        return (rc != ERROR) ? osal::ok() : vx_wait_error();
     }
 
     osal::result osal_queue_receive_isr(osal::active_traits::queue_handle_t* handle, void* item) noexcept
@@ -846,7 +876,10 @@ extern "C"
         {
             return osal::ok();
         }
-        condVarDelete(static_cast<COND_VAR_ID>(handle->native));
+        if (condVarDelete(static_cast<COND_VAR_ID>(handle->native)) != OK)
+        {
+            return osal::error_code::unknown;
+        }
         handle->native = nullptr;
         return osal::ok();
     }
@@ -870,7 +903,10 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        condVarSignal(static_cast<COND_VAR_ID>(handle->native));
+        if (condVarSignal(static_cast<COND_VAR_ID>(handle->native)) != OK)
+        {
+            return osal::error_code::unknown;
+        }
         return osal::ok();
     }
 
@@ -880,7 +916,10 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        condVarBroadcast(static_cast<COND_VAR_ID>(handle->native));
+        if (condVarBroadcast(static_cast<COND_VAR_ID>(handle->native)) != OK)
+        {
+            return osal::error_code::unknown;
+        }
         return osal::ok();
     }
 

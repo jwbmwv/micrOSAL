@@ -36,6 +36,12 @@
 #include <cerrno>
 #include <limits>
 
+// Standalone builds and unrecognized vendor sources use the version range.
+#ifndef OSAL_ZEPHYR_NEEDS_TIMEOUT_RELOCK
+#define OSAL_ZEPHYR_NEEDS_TIMEOUT_RELOCK \
+    (ZEPHYR_VERSION_CODE >= ZEPHYR_VERSION(4, 3, 99) && ZEPHYR_VERSION_CODE < ZEPHYR_VERSION(4, 4, 99))
+#endif
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -719,6 +725,10 @@ extern "C"
         {
             return osal::ok();
         }
+        if (rc == -EBUSY)
+        {
+            return osal::error_code::would_block;
+        }
         if (rc == -EAGAIN)
         {
             return osal::error_code::timeout;
@@ -1366,6 +1376,10 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
+        if (timeout == osal::NO_WAIT)
+        {
+            return osal::error_code::timeout;
+        }
         auto* obj = static_cast<zephyr_condvar_obj*>(handle->native);
         // Zephyr OSAL mutex handle stores a struct k_mutex* directly.
         auto*     mtx = static_cast<struct k_mutex*>(mutex->native);
@@ -1377,6 +1391,13 @@ extern "C"
         }
         if (rc == -EAGAIN || rc == -ETIMEDOUT)
         {
+            // 924874baefa dropped ownership on expiry until 5c6c6837cc4.
+#if OSAL_ZEPHYR_NEEDS_TIMEOUT_RELOCK && !defined(OSAL_ZEPHYR_CONDVAR_TIMEOUT_RELOCKED)
+            if (k_mutex_lock(mtx, K_FOREVER) != 0)
+            {
+                return osal::error_code::unknown;
+            }
+#endif
             return osal::error_code::timeout;
         }
         return osal::error_code::unknown;
@@ -1534,7 +1555,10 @@ extern "C"
             return osal::error_code::not_supported;
         }
         // Drain pending work, plug to stop new submissions.
-        (void)k_work_queue_drain(&wq->workq, true);
+        if (k_work_queue_drain(&wq->workq, true) < 0)
+        {
+            return osal::error_code::unknown;
+        }
         // Abort the work queue's internal thread so the pool entry can be reused.
         k_thread_abort(k_work_queue_thread_get(&wq->workq));
         // Reset the k_work_q so K_WORK_QUEUE_STARTED_BIT is cleared for reuse.

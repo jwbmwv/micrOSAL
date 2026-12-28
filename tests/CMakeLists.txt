@@ -73,6 +73,10 @@ if(OSAL_BACKEND STREQUAL "BAREMETAL")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # GNU --wrap only sees unresolved references. Keep OSAL fault injection
+    # callers separate from the backend even if the library uses LTO.
+    set_target_properties(test_failure_policy test_checked_lifecycle test_cancellation_wait test_queue
+        PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
     target_compile_definitions(test_failure_policy PRIVATE OSAL_TEST_CONDVAR_WAIT_FAULTS)
     target_link_options(test_failure_policy PRIVATE "LINKER:--wrap=osal_condvar_wait")
     target_compile_definitions(test_checked_lifecycle PRIVATE OSAL_TEST_CHECKED_LIFECYCLE_FAULT_INJECTION)
@@ -94,6 +98,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cla
         "LINKER:--wrap=osal_mutex_lock"
         "LINKER:--wrap=osal_condvar_notify_all")
     target_compile_definitions(test_queue PRIVATE OSAL_TEST_QUEUE_FAULT_INJECTION)
+    if(OSAL_BACKEND MATCHES "^(LINUX|POSIX)$")
+        osal_add_test(test_native_faults test_native_faults.cpp)
+        target_link_options(test_native_faults PRIVATE
+            "LINKER:--wrap=pthread_rwlock_rdlock" "LINKER:--wrap=pthread_rwlock_wrlock"
+            "LINKER:--wrap=pthread_rwlock_unlock" "LINKER:--wrap=pthread_rwlock_destroy"
+            "LINKER:--wrap=pthread_cond_destroy" "LINKER:--wrap=pthread_barrier_destroy"
+            "LINKER:--wrap=sem_destroy" "LINKER:--wrap=sem_init"
+            "LINKER:--wrap=sem_trywait" "LINKER:--wrap=pthread_mutex_unlock"
+            "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_trylock" "LINKER:--wrap=sem_wait"
+            "LINKER:--wrap=sem_post" "LINKER:--wrap=pthread_cond_timedwait")
+        set_tests_properties(test_native_faults PROPERTIES TIMEOUT 10)
+        if(OSAL_BACKEND STREQUAL "POSIX")
+            target_compile_definitions(test_native_faults PRIVATE TEST_POSIX_TIMER)
+        endif()
+        target_compile_definitions(test_work_queue PRIVATE OSAL_TEST_FLUSH_WAIT)
+        target_link_options(test_work_queue PRIVATE "LINKER:--wrap=pthread_cond_timedwait" "LINKER:--wrap=pthread_join" "LINKER:--wrap=pthread_cond_init" "LINKER:--wrap=pthread_cond_destroy")
+        set_tests_properties(test_work_queue PROPERTIES TIMEOUT 30)
+        target_compile_definitions(test_queue PRIVATE OSAL_TEST_PTHREAD_TIMING)
+        target_link_options(test_queue PRIVATE "LINKER:--wrap=pthread_cond_timedwait" "LINKER:--wrap=nanosleep")
+        set_tests_properties(test_queue PROPERTIES TIMEOUT 30)
+    endif()
     target_link_options(test_queue PRIVATE
         "LINKER:--wrap=osal_queue_create"
         "LINKER:--wrap=osal_queue_receive"
@@ -102,6 +127,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cla
         target_compile_definitions(test_timer PRIVATE OSAL_TEST_TIMER_FAULT_INJECTION)
         target_link_options(test_timer PRIVATE "LINKER:--wrap=poll")
         osal_add_test(test_delayable_work_faults test_delayable_work_faults.cpp)
+        set_target_properties(test_delayable_work_faults PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+        if(CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+            # This test wraps the C bridge's backend calls as well as the C++ wrappers.
+            target_sources(test_delayable_work_faults PRIVATE "${PROJECT_SOURCE_DIR}/src/common/osal_c.cpp")
+        endif()
         target_compile_definitions(test_delayable_work_faults PRIVATE OSAL_TEST_DYNAMIC_TICK_PERIOD)
         target_link_options(test_delayable_work_faults PRIVATE
             "LINKER:--wrap=osal_clock_monotonic_ms"

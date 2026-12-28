@@ -11,8 +11,7 @@
 ///          create flag TX_NO_INHERIT disables inheritance; we use TX_INHERIT
 ///          always and allow recursive lock tracking.
 ///
-///          Timer: one-shot vs auto-reload is modelled by re-arming in the
-///          expiry callback for the auto-reload case.
+///          ThreadX schedules periodic reactivation. Expiration inputs identify a slot generation.
 ///
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 /// @author James Baldwin
@@ -25,6 +24,9 @@
 #include "../common/tick_extender.hpp"
 
 #include <tx_api.h>
+#ifdef TX_TIMER_PROCESS_IN_ISR
+#error "MicrOSAL ThreadX requires timer-thread dispatch for work queue submission"
+#endif
 #include <atomic>
 #include <cassert>
 #include <cstring>
@@ -36,7 +38,13 @@
 #define OSAL_TX_MAX_THREADS 8
 #define OSAL_TX_MAX_MUTEXES 16
 #define OSAL_TX_MAX_SEMS 16
+#ifndef OSAL_TX_MAX_QUEUES
 #define OSAL_TX_MAX_QUEUES 8
+#endif
+#ifndef OSAL_TX_MAX_QUEUE_WORDS
+#define OSAL_TX_MAX_QUEUE_WORDS 256
+#endif
+static_assert(OSAL_TX_MAX_QUEUE_WORDS > 0 && OSAL_TX_MAX_QUEUE_WORDS <= 256 && OSAL_TX_MAX_QUEUES > 0);
 #define OSAL_TX_MAX_TIMERS 8
 #define OSAL_TX_MAX_EVTGRPS 8
 
@@ -53,19 +61,19 @@ struct tx_thread_ctx
     void (*entry)(void*){};
     void* arg{};
 };
-tx_thread_ctx        tx_thread_ctxs[OSAL_TX_MAX_THREADS];
-TX_MUTEX             tx_mutexes[OSAL_TX_MAX_MUTEXES];
-std::atomic<bool>    tx_mutex_used[OSAL_TX_MAX_MUTEXES];
-TX_SEMAPHORE         tx_sems[OSAL_TX_MAX_SEMS];
-std::atomic<bool>    tx_sem_used[OSAL_TX_MAX_SEMS];
-unsigned             tx_sem_max[OSAL_TX_MAX_SEMS];
-TX_QUEUE             tx_queues[OSAL_TX_MAX_QUEUES];
-std::atomic<bool>    tx_queue_used[OSAL_TX_MAX_QUEUES];
-ULONG                tx_queue_storage[OSAL_TX_MAX_QUEUES][256];
-std::size_t          tx_queue_item_size[OSAL_TX_MAX_QUEUES];
-TX_TIMER             tx_timers[OSAL_TX_MAX_TIMERS];
-std::atomic<bool>    tx_timer_used[OSAL_TX_MAX_TIMERS];
-std::atomic<bool>    tx_timer_started[OSAL_TX_MAX_TIMERS];
+tx_thread_ctx     tx_thread_ctxs[OSAL_TX_MAX_THREADS];
+TX_MUTEX          tx_mutexes[OSAL_TX_MAX_MUTEXES];
+std::atomic<bool> tx_mutex_used[OSAL_TX_MAX_MUTEXES];
+TX_SEMAPHORE      tx_sems[OSAL_TX_MAX_SEMS];
+std::atomic<bool> tx_sem_used[OSAL_TX_MAX_SEMS];
+unsigned          tx_sem_max[OSAL_TX_MAX_SEMS];
+TX_QUEUE          tx_queues[OSAL_TX_MAX_QUEUES];
+std::atomic<bool> tx_queue_used[OSAL_TX_MAX_QUEUES];
+ULONG             tx_queue_storage[OSAL_TX_MAX_QUEUES][OSAL_TX_MAX_QUEUE_WORDS];
+std::size_t       tx_queue_item_size[OSAL_TX_MAX_QUEUES];
+TX_TIMER          tx_timers[OSAL_TX_MAX_TIMERS];
+std::atomic<bool> tx_timer_used[OSAL_TX_MAX_TIMERS];
+static_assert(std::atomic<ULONG>::is_always_lock_free);
 TX_EVENT_FLAGS_GROUP tx_evtgrps[OSAL_TX_MAX_EVTGRPS];
 std::atomic<bool>    tx_evtgrp_used[OSAL_TX_MAX_EVTGRPS];
 static_assert(std::atomic<bool>::is_always_lock_free);
@@ -140,10 +148,15 @@ struct tx_timer_ctx
     osal_timer_callback_t fn{};
     void*                 arg{};
     ULONG                 period{};  ///< 0 = one-shot
-    TX_TIMER*             timer{};
+    ULONG                 token{};
+    std::atomic<ULONG>    gate{};
     ULONG                 initial{};
 };
 tx_timer_ctx tx_timer_ctxs[OSAL_TX_MAX_TIMERS];
+// ThreadX serializes expirations on one kernel thread. It cannot suspend
+// on the work queue mutex, even if the requested wait would be uncontended.
+std::atomic<TX_THREAD*> dispatch_thread{};
+static_assert(std::atomic<TX_THREAD*>::is_always_lock_free);
 
 // tx_time_get() is a ULONG that wraps (about 49.7 days at 1 kHz with 32 bits); see tick_extender.hpp for the
 // once-per-half-wrap read requirement. Setting the tick backwards with tx_time_set() reads as a forward wrap.
@@ -220,15 +233,45 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout_ticks*/) noexcept
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
     {
-        // ThreadX does not have a native join.  Terminate + delete.
-        if (handle == nullptr || handle->native == nullptr)
+        return tx_thread_identify() == TX_THREAD_PTR(h);
+    }
+
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
+    {
+        if (!handle || !handle->native)
         {
             return osal::error_code::not_initialized;
         }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
         TX_THREAD* t = TX_THREAD_PTR(handle);
-        if (tx_thread_terminate(t) != TX_SUCCESS || tx_thread_delete(t) != TX_SUCCESS)
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        // Sleep between observations so lower-priority workers can finish.
+        for (;;)
+        {
+            UINT state{};
+            if (tx_thread_info_get(t, nullptr, &state, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) !=
+                TX_SUCCESS)
+            {
+                return osal::error_code::unknown;
+            }
+            if (state == TX_COMPLETED)
+            {
+                break;
+            }
+            if (state == TX_TERMINATED || tx_thread_sleep(1U) != TX_SUCCESS)
+            {
+                return osal::error_code::unknown;
+            }
+        }
+        if (tx_thread_delete(t) != TX_SUCCESS)
         {
             return osal::error_code::unknown;
         }
@@ -316,7 +359,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_mutex_delete(TX_MUTEX_PTR(handle));
+        if (tx_mutex_delete(TX_MUTEX_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(tx_mutexes, tx_mutex_used, TX_MUTEX_PTR(handle));
         handle->native = nullptr;
         return osal::ok();
@@ -328,14 +374,19 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
+        auto* dispatcher = dispatch_thread.load(std::memory_order_acquire);
+        if (dispatcher && tx_thread_identify() == dispatcher)
+        {
+            timeout_ticks = osal::NO_WAIT;
+        }
         const UINT rc = tx_mutex_get(TX_MUTEX_PTR(handle), to_tx_ticks(timeout_ticks));
         if (rc == TX_SUCCESS)
         {
             return osal::ok();
         }
-        if (rc == TX_NOT_AVAILABLE || rc == TX_WAIT_ABORTED)
+        if (rc == TX_NOT_AVAILABLE)
         {
-            return osal::error_code::timeout;
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
         }
         return osal::error_code::unknown;
     }
@@ -420,7 +471,11 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         const UINT rc = tx_semaphore_get(TX_SEM_PTR(handle), to_tx_ticks(timeout_ticks));
-        return (rc == TX_SUCCESS) ? osal::ok() : osal::error_code::timeout;
+        if (rc == TX_NO_INSTANCE)
+        {
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        return rc == TX_SUCCESS ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -444,7 +499,7 @@ extern "C"
             return osal::error_code::not_supported;
         }
         const UINT msg_size_words = static_cast<UINT>((item_size + sizeof(ULONG) - 1U) / sizeof(ULONG));
-        if (capacity > 256U / msg_size_words)
+        if (capacity > OSAL_TX_MAX_QUEUE_WORDS / msg_size_words)
         {
             return osal::error_code::out_of_resources;
         }
@@ -474,7 +529,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_queue_delete(TX_QUEUE_PTR(handle));
+        if (tx_queue_delete(TX_QUEUE_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(tx_queues, tx_queue_used, TX_QUEUE_PTR(handle));
         handle->native = nullptr;
         return osal::ok();
@@ -494,7 +552,11 @@ extern "C"
         ULONG message[16]{};
         std::memcpy(message, item, tx_queue_item_size[TX_QUEUE_PTR(handle) - tx_queues]);
         const UINT rc = tx_queue_send(TX_QUEUE_PTR(handle), message, to_tx_ticks(timeout_ticks));
-        return (rc == TX_SUCCESS) ? osal::ok() : osal::error_code::timeout;
+        if (rc == TX_QUEUE_FULL)
+        {
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        return rc == TX_SUCCESS ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_queue_send_isr(osal::active_traits::queue_handle_t* handle, const void* item) noexcept
@@ -519,7 +581,11 @@ extern "C"
         {
             std::memcpy(item, message, tx_queue_item_size[TX_QUEUE_PTR(handle) - tx_queues]);
         }
-        return (rc == TX_SUCCESS) ? osal::ok() : osal::error_code::timeout;
+        if (rc == TX_QUEUE_EMPTY)
+        {
+            return timeout_ticks == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        return rc == TX_SUCCESS ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_queue_receive_isr(osal::active_traits::queue_handle_t* handle, void* item) noexcept
@@ -577,14 +643,19 @@ extern "C"
     namespace
     {
 
-    void tx_timer_expiry(ULONG ctx_idx) noexcept
+    // ThreadX can copy the expiration input before delete. Only the exact
+    // generation may read the callback. Bit zero pins it until return.
+    void tx_timer_expiry(ULONG token) noexcept
     {
-        auto& ctx = tx_timer_ctxs[ctx_idx];
-        if (ctx.fn != nullptr)
+        auto& ctx      = tx_timer_ctxs[(token / 2U) % OSAL_TX_MAX_TIMERS];
+        ULONG expected = token;
+        if (ctx.gate.compare_exchange_strong(expected, token | 1U, std::memory_order_acquire))
         {
+            dispatch_thread.store(tx_thread_identify(), std::memory_order_release);
             ctx.fn(ctx.arg);
+            dispatch_thread.store(nullptr, std::memory_order_release);
+            ctx.gate.store(token, std::memory_order_release);
         }
-        // Periodic re-arm is handled by tx_timer activating with reschedule_ticks.
     }
 
     }  // namespace
@@ -608,24 +679,28 @@ extern "C"
             return osal::error_code::out_of_resources;
         }
 
-        const auto ctx_idx = static_cast<ULONG>(t - tx_timers);
-        tx_timer_started[ctx_idx].store(false, std::memory_order_relaxed);
-        tx_timer_ctxs[ctx_idx].fn      = callback;
-        tx_timer_ctxs[ctx_idx].arg     = arg;
-        tx_timer_ctxs[ctx_idx].period  = auto_reload ? static_cast<ULONG>(period_ticks) : 0U;
-        tx_timer_ctxs[ctx_idx].timer   = t;
+        const auto      ctx_idx       = static_cast<ULONG>(t - tx_timers);
+        auto&           ctx           = tx_timer_ctxs[ctx_idx];
+        constexpr ULONG stride        = 2UL * OSAL_TX_MAX_TIMERS;
+        ctx.token                     = ctx.token == 0U ? stride + 2UL * ctx_idx : ctx.token + stride;
+        tx_timer_ctxs[ctx_idx].fn     = callback;
+        tx_timer_ctxs[ctx_idx].arg    = arg;
+        tx_timer_ctxs[ctx_idx].period = auto_reload ? static_cast<ULONG>(period_ticks) : 0U;
+
         tx_timer_ctxs[ctx_idx].initial = static_cast<ULONG>(period_ticks);
 
         const ULONG reschedule = auto_reload ? static_cast<ULONG>(period_ticks) : 0U;
-        const UINT  rc = tx_timer_create(t, const_cast<CHAR*>(name != nullptr ? name : "t"), tx_timer_expiry, ctx_idx,
+        const UINT  rc = tx_timer_create(t, const_cast<CHAR*>(name != nullptr ? name : "t"), tx_timer_expiry, ctx.token,
                                          static_cast<ULONG>(period_ticks), reschedule, TX_NO_ACTIVATE);
 
         if (rc != TX_SUCCESS)
         {
-            tx_timer_ctxs[ctx_idx].fn = nullptr;
+            ctx.fn = nullptr;
+            ctx.token -= stride;
             pool_release(tx_timers, tx_timer_used, t);
             return osal::error_code::out_of_resources;
         }
+        ctx.gate.store(ctx.token, std::memory_order_release);
         handle->native = static_cast<void*>(t);
         return osal::ok();
     }
@@ -636,24 +711,25 @@ extern "C"
         {
             return osal::ok();
         }
-        // No SDK-backed callback-dispatch barrier is available for slot reuse.
-        if (tx_timer_started[TX_TIMER_PTR(handle) - tx_timers].load(std::memory_order_acquire))
+        auto* timer    = TX_TIMER_PTR(handle);
+        auto& ctx      = tx_timer_ctxs[timer - tx_timers];
+        ULONG expected = ctx.token;
+        if (!ctx.gate.compare_exchange_strong(expected, 0U, std::memory_order_acq_rel))
         {
-            return osal::error_code::not_supported;
+            return osal::error_code::would_block;
         }
-        if (tx_timer_delete(TX_TIMER_PTR(handle)) != TX_SUCCESS)
+        if (tx_timer_delete(timer) != TX_SUCCESS)
         {
+            ctx.gate.store(ctx.token, std::memory_order_release);
             return osal::error_code::unknown;
         }
-        for (auto& ctx : tx_timer_ctxs)
+        ctx.fn  = nullptr;
+        ctx.arg = nullptr;
+        // Retire exhausted slots permanently rather than alias an old input.
+        if (ctx.token <= std::numeric_limits<ULONG>::max() - 2UL * OSAL_TX_MAX_TIMERS)
         {
-            if (ctx.timer == TX_TIMER_PTR(handle))
-            {
-                ctx.fn = nullptr;
-                break;
-            }
+            pool_release(tx_timers, tx_timer_used, timer);
         }
-        pool_release(tx_timers, tx_timer_used, TX_TIMER_PTR(handle));
         handle->native = nullptr;
         return osal::ok();
     }
@@ -674,7 +750,6 @@ extern "C"
             return osal::ok();
         }
         const auto& ctx = tx_timer_ctxs[TX_TIMER_PTR(handle) - tx_timers];
-        tx_timer_started[TX_TIMER_PTR(handle) - tx_timers].store(true, std::memory_order_release);
         if (tx_timer_change(TX_TIMER_PTR(handle), ctx.initial, ctx.period) != TX_SUCCESS)
         {
             return osal::error_code::unknown;
@@ -776,7 +851,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_event_flags_delete(TX_EVT_PTR(handle));
+        if (tx_event_flags_delete(TX_EVT_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(tx_evtgrps, tx_evtgrp_used, TX_EVT_PTR(handle));
         handle->native = nullptr;
         return osal::ok();

@@ -68,6 +68,22 @@ if(DEFINED CONFIG_MICRO_OSAL)
         zephyr_compile_definitions(OSAL_CFG_DIAGNOSTICS=0)
     endif()
 
+    # Vendor backports can change k_condvar_wait without changing the version.
+    # Recognize the two upstream implementations and otherwise keep the
+    # backend's version fallback and explicit vendor override.
+    set(condvar_source "${ZEPHYR_BASE}/kernel/condvar.c")
+    if(EXISTS "${condvar_source}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${condvar_source}")
+        file(READ "${condvar_source}" condvar_code)
+        string(REGEX REPLACE "[ \t\r\n]" "" condvar_code "${condvar_code}")
+        string(REGEX REPLACE "/[*]([^*]|[*]+[^*/])*[*]+/" "" condvar_code "${condvar_code}")
+        if(condvar_code MATCHES "ret=z_pend_curr[(][^;]*;if[(]ret==0[)][{]k_mutex_lock[(]mutex,K_FOREVER[)]")
+            zephyr_library_compile_definitions(OSAL_ZEPHYR_NEEDS_TIMEOUT_RELOCK=1)
+        elseif(condvar_code MATCHES "ret=z_pend_curr[(][^;]*;([(]void[)])?k_mutex_lock[(]mutex,K_FOREVER[)]")
+            zephyr_library_compile_definitions(OSAL_ZEPHYR_NEEDS_TIMEOUT_RELOCK=0)
+        endif()
+    endif()
+
     zephyr_library_sources(
         src/zephyr/zephyr_backend.cpp
         src/common/abi_guard.cpp
@@ -80,7 +96,7 @@ endif()
 # Standalone cmake project
 # ---------------------------------------------------------------------------
 project(microsal
-    VERSION 1.0.0
+    VERSION 2.0.0
     LANGUAGES C CXX)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_version.cmake)
@@ -213,6 +229,10 @@ message(STATUS "OSAL backend: ${_OSAL_BACKEND_UPPER} (${OSAL_BACKEND_MACRO})")
 # Library target
 # ---------------------------------------------------------------------------
 add_library(microsal STATIC ${OSAL_BACKEND_SRC} src/common/abi_guard.cpp src/common/osal_c.cpp)
+option(OSAL_SPLIT_SECTIONS "Place each function and data object in a separate section for linker garbage collection" OFF)
+if(OSAL_SPLIT_SECTIONS)
+    target_compile_options(microsal PRIVATE -ffunction-sections -fdata-sections)
+endif()
 
 target_include_directories(microsal
     PUBLIC

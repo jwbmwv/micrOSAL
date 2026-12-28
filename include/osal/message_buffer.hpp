@@ -59,6 +59,7 @@
 #include "backends.hpp"
 #include "clock.hpp"
 #include "detail/abi_guard.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstddef>
@@ -207,14 +208,20 @@ public:
 
     /// @brief Destroys the message buffer and releases backend resources.
     /// @details No concurrent access may remain.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~message_buffer() noexcept
     {
-        if (valid_)
+        if (!close().ok())
         {
-            (void)osal_message_buffer_destroy(&handle_);
-            valid_ = false;
+            detail::fatal("osal::message_buffer destruction failed");
         }
     }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept { return detail::close_owned<osal_message_buffer_destroy>(valid_, handle_); }
 
     /// @brief Copy construction is disabled; ring storage and backend handle are unique.
     message_buffer(const message_buffer&) = delete;
@@ -227,8 +234,8 @@ public:
 
     // ---- query -------------------------------------------------------------
 
-    /// @brief Returns true if the buffer was successfully initialised.
-    /// @return true if backend initialization succeeded.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
     /// @brief Payload size of the next complete message (0 if no message ready).

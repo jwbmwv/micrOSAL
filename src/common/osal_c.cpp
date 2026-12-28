@@ -57,6 +57,19 @@ extern "C" OSAL_DETAIL_WEAK void osal_on_fatal(const char* reason) noexcept
 }
 #endif
 
+#if !defined(OSAL_CUSTOM_SYNC_FAILURE_HOOK)
+extern "C" OSAL_DETAIL_WEAK void osal_on_sync_failure(const char*, error_code) noexcept
+{
+    // Default to the existing fatal policy below.
+}
+#endif
+
+[[noreturn]] void sync_failure(const char* operation, error_code code) noexcept
+{
+    osal_on_sync_failure(operation, code);
+    fatal(operation);
+}
+
 }  // namespace osal::detail
 
 #undef OSAL_DETAIL_WEAK
@@ -206,9 +219,26 @@ enum class c_delayable_state : std::uint8_t
 constexpr std::uint32_t c_delayable_state_mask      = 7U;
 constexpr std::uint32_t c_delayable_generation_step = 8U;
 
+// The existing validity byte also distinguishes retryable teardown from an empty handle.
+// Only destroy may run while closing, even if some children are still live.
+constexpr std::uint8_t helper_ready   = 1U;
+constexpr std::uint8_t helper_closing = 2U;
+
+osal_result_t destroy_helper_sync(osal_condvar_handle& cv, osal_mutex_handle& mutex) noexcept
+{
+    if (cv.native != nullptr)
+    {
+        if (const auto status = osal_c_condvar_destroy(&cv); status != OSAL_OK)
+        {
+            return status;
+        }
+    }
+    return mutex.native != nullptr ? osal_c_mutex_destroy(&mutex) : OSAL_OK;
+}
+
 [[nodiscard]] bool notification_valid(const osal_notification_handle* handle) noexcept
 {
-    return (handle != nullptr) && (handle->valid != 0U);
+    return (handle != nullptr) && (handle->valid == helper_ready);
 }
 
 [[nodiscard]] bool notification_index_valid(const osal_notification_handle* handle, std::size_t index) noexcept
@@ -218,7 +248,7 @@ constexpr std::uint32_t c_delayable_generation_step = 8U;
 
 [[nodiscard]] bool delayable_valid(const osal_delayable_work_handle* handle) noexcept
 {
-    return (handle != nullptr) && (__atomic_load_n(&handle->valid, __ATOMIC_ACQUIRE) != 0U);
+    return (handle != nullptr) && (__atomic_load_n(&handle->valid, __ATOMIC_ACQUIRE) == helper_ready);
 }
 
 // Forward declaration for the work-queue callback trampoline.
@@ -355,12 +385,12 @@ osal_result_t delayable_arm_locked(osal_delayable_work_handle* handle, osal_tick
 
 void notification_unlock(const osal_notification_handle* handle) noexcept
 {
-    (void)osal_mutex_unlock(OSAL_C_CAST(mtx_h, &handle->mutex));
+    osal::detail::require_ownership(osal_mutex_unlock(OSAL_C_CAST(mtx_h, &handle->mutex)));
 }
 
 void delayable_unlock(osal_delayable_work_handle* handle) noexcept
 {
-    (void)osal_mutex_unlock(OSAL_C_CAST(mtx_h, &handle->mutex));
+    osal::detail::require_ownership(osal_mutex_unlock(OSAL_C_CAST(mtx_h, &handle->mutex)));
 }
 
 // This callback may execute in ISR context on some backends, so it
@@ -991,7 +1021,7 @@ extern "C" osal_result_t osal_c_notification_create(osal_notification_handle* ha
         return cv_rc;
     }
 
-    handle->valid = 1U;
+    handle->valid = helper_ready;
     return OSAL_OK;
 }
 
@@ -1011,18 +1041,20 @@ extern "C" osal_result_t osal_c_notification_destroy(osal_notification_handle* h
     {
         return OSAL_INVALID_ARGUMENT;
     }
-    if (!notification_valid(handle)) [[unlikely]]
+    if (!notification_valid(handle) && handle->valid != helper_closing)
     {
         return OSAL_NOT_INITIALIZED;
     }
-
-    handle->valid              = 0U;
-    const osal_result_t cv_rc  = osal_c_condvar_destroy(&handle->condvar);
-    const osal_result_t mtx_rc = osal_c_mutex_destroy(&handle->mutex);
-    handle->values             = nullptr;
-    handle->pending            = nullptr;
-    handle->slot_count         = 0U;
-    return (cv_rc != OSAL_OK) ? cv_rc : mtx_rc;
+    handle->valid = helper_closing;
+    if (const auto status = destroy_helper_sync(handle->condvar, handle->mutex); status != OSAL_OK)
+    {
+        return status;
+    }
+    handle->values     = nullptr;
+    handle->pending    = nullptr;
+    handle->slot_count = 0U;
+    handle->valid      = 0U;
+    return OSAL_OK;
 }
 
 extern "C" osal_result_t osal_c_notification_notify(osal_notification_handle* handle, std::uint32_t value,
@@ -1330,7 +1362,7 @@ extern "C" osal_result_t osal_c_delayable_work_create(osal_delayable_work_handle
         return timer_rc;
     }
 
-    handle->valid = 1U;
+    handle->valid = helper_ready;
     return OSAL_OK;
 }
 
@@ -1350,42 +1382,46 @@ extern "C" osal_result_t osal_c_delayable_work_destroy(osal_delayable_work_handl
     {
         return OSAL_INVALID_ARGUMENT;
     }
-    if (!delayable_valid(handle)) [[unlikely]]
+    if (__atomic_load_n(&handle->valid, __ATOMIC_ACQUIRE) != helper_closing)
     {
-        return OSAL_NOT_INITIALIZED;
-    }
-
-    const osal::result lock_rc = osal_mutex_lock(OSAL_C_CAST(mtx_h, &handle->mutex), osal::WAIT_FOREVER);
-    if (!lock_rc.ok())
-    {
-        return to_c(lock_rc);
-    }
-    if (!delayable_state_is(handle, c_delayable_state::idle))
-    {
+        if (!delayable_valid(handle))
+        {
+            return OSAL_NOT_INITIALIZED;
+        }
+        const auto locked = osal_mutex_lock(OSAL_C_CAST(mtx_h, &handle->mutex), osal::WAIT_FOREVER);
+        if (!locked.ok())
+        {
+            return to_c(locked);
+        }
+        if (!delayable_state_is(handle, c_delayable_state::idle))
+        {
+            delayable_unlock(handle);
+            return OSAL_WOULD_BLOCK;
+        }
+        __atomic_store_n(&handle->valid, helper_closing, __ATOMIC_RELEASE);
         delayable_unlock(handle);
-        return OSAL_WOULD_BLOCK;
     }
-    __atomic_store_n(&handle->valid, 0U, __ATOMIC_RELEASE);
-    delayable_unlock(handle);
 
-    const osal_result_t timer_rc = osal_c_timer_destroy(&handle->timer);
-    const osal_result_t cv_rc    = osal_c_condvar_destroy(&handle->condvar);
-    const osal_result_t mtx_rc   = osal_c_mutex_destroy(&handle->mutex);
-    handle->queue                = nullptr;
-    handle->func                 = nullptr;
-    handle->arg                  = nullptr;
-    handle->dispatch_error       = OSAL_OK;
-    handle->state                = static_cast<std::uint8_t>(c_delayable_state::idle);
-    handle->dispatch_failed      = 0U;
-    if (timer_rc != OSAL_OK)
+    // A timer that failed to join can still reference this helper.
+    if (handle->timer.native != nullptr)
     {
-        return timer_rc;
+        if (const auto status = osal_c_timer_destroy(&handle->timer); status != OSAL_OK)
+        {
+            return status;
+        }
     }
-    if (cv_rc != OSAL_OK)
+    if (const auto status = destroy_helper_sync(handle->condvar, handle->mutex); status != OSAL_OK)
     {
-        return cv_rc;
+        return status;
     }
-    return mtx_rc;
+    handle->queue           = nullptr;
+    handle->func            = nullptr;
+    handle->arg             = nullptr;
+    handle->dispatch_error  = OSAL_OK;
+    handle->state           = static_cast<std::uint32_t>(c_delayable_state::idle);
+    handle->dispatch_failed = 0U;
+    __atomic_store_n(&handle->valid, 0U, __ATOMIC_RELEASE);
+    return OSAL_OK;
 }
 
 extern "C" osal_result_t osal_c_delayable_work_schedule(osal_delayable_work_handle* handle, osal_tick_t delay_ticks)

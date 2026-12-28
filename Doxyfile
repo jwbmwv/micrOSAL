@@ -6,7 +6,7 @@
 
 DOXYFILE_ENCODING      = UTF-8
 PROJECT_NAME           = "MicrOSAL"
-PROJECT_NUMBER         = 1.0.0
+PROJECT_NUMBER         = 2.0.0
 PROJECT_BRIEF          = "C++20 operating-system abstraction layer for embedded and hosted targets"
 PROJECT_LOGO           =
 OUTPUT_DIRECTORY       = docs/doxygen

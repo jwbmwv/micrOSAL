@@ -1,4 +1,4 @@
-# MicrOSAL 1.0.0 Backend Support Matrix
+# MicrOSAL 2.0.0 Backend Support Matrix
 
 Tiers set maintenance priorities, not hardware qualification. The reference
 profiles for [shared conformance](TestCoverage.md) are

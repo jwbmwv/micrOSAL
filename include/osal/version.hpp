@@ -16,7 +16,7 @@
 /// @brief Compile-time version macros and query API.
 /// @{
 
-#define MICRO_OSAL_VERSION_MAJOR 1
+#define MICRO_OSAL_VERSION_MAJOR 2
 #define MICRO_OSAL_VERSION_MINOR 0
 #define MICRO_OSAL_VERSION_PATCH 0
 

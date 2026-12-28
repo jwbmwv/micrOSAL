@@ -31,6 +31,7 @@ not runtime controls. Zephyr entries may use Kconfig values when built as a modu
 | `OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE` | `8U` | [`src/common/emulated_event_flags.inl`](../src/common/emulated_event_flags.inl) |
 | `OSAL_EMULATED_MESSAGE_BUFFER_POOL_SIZE` | `8U` | [`src/common/emulated_message_buffer.inl`](../src/common/emulated_message_buffer.inl) |
 | `OSAL_EMULATED_MPOOL_MAX_BLOCKS` | `256U` | [`src/common/emulated_memory_pool.inl`](../src/common/emulated_memory_pool.inl) |
+| `OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS` | `16U` | [`src/common/emulated_memory_pool.inl`](../src/common/emulated_memory_pool.inl) |
 | `OSAL_EMULATED_MPOOL_POOL_SIZE` | `8U` | [`src/common/emulated_memory_pool.inl`](../src/common/emulated_memory_pool.inl) |
 | `OSAL_EMULATED_RWLOCK_POOL_SIZE` | `8U` | [`src/common/emulated_rwlock.inl`](../src/common/emulated_rwlock.inl) |
 | `OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE` | `8U` | [`src/common/emulated_stream_buffer.inl`](../src/common/emulated_stream_buffer.inl) |
@@ -48,6 +49,10 @@ not runtime controls. Zephyr entries may use Kconfig values when built as a modu
 | `OSAL_NUTTX_MAX_WORK_ITEMS` | `32U` | [`src/nuttx/nuttx_work_queue.inl`](../src/nuttx/nuttx_work_queue.inl) |
 | `OSAL_NUTTX_MAX_WORK_QUEUES` | `4U` | [`src/nuttx/nuttx_work_queue.inl`](../src/nuttx/nuttx_work_queue.inl) |
 | `OSAL_NX_MAX_SEMS` | `64` | [`src/nuttx/nuttx_backend.cpp`](../src/nuttx/nuttx_backend.cpp) |
+| `OSAL_PX5_MAX_QUEUES` | `8` | [`src/px5/px5_backend.cpp`](../src/px5/px5_backend.cpp) |
+| `OSAL_PX5_MAX_QUEUE_WORDS` | `256` | [`src/px5/px5_backend.cpp`](../src/px5/px5_backend.cpp) |
+| `OSAL_TX_MAX_QUEUES` | `8` | [`src/threadx/threadx_backend.cpp`](../src/threadx/threadx_backend.cpp) |
+| `OSAL_TX_MAX_QUEUE_WORDS` | `256` | [`src/threadx/threadx_backend.cpp`](../src/threadx/threadx_backend.cpp) |
 | `OSAL_VX_MAX_SEMS` | `64` | [`src/vxworks/vxworks_backend.cpp`](../src/vxworks/vxworks_backend.cpp) |
 | `OSAL_ZEPHYR_MAX_CONDVARS` | `16` / `CONFIG_MICRO_OSAL_CONDVAR_MAX` | [`src/zephyr/zephyr_backend.cpp`](../src/zephyr/zephyr_backend.cpp) |
 | `OSAL_ZEPHYR_MAX_EVENTS` | `8` / `CONFIG_MICRO_OSAL_EVENT_FLAGS_MAX` | [`src/zephyr/zephyr_backend.cpp`](../src/zephyr/zephyr_backend.cpp) |

@@ -27,6 +27,7 @@
 #include <osal/osal.hpp>
 #include <osal/detail/atomic_compat.hpp>
 #include "../common/backend_timeout_adapter.hpp"
+#include "../common/pthread_queue_wait.hpp"
 #include "../common/priority_mapping.hpp"
 #include "../common/tick_extender.hpp"
 
@@ -141,7 +142,6 @@ struct nx_timer_ctx
     bool                  auto_reload  = false;
     std::atomic<bool>     active{false};
     std::atomic<bool>     used{false};
-    std::atomic<bool>     ever_started{false};
     std::atomic<bool>     callback_gate{false};
 };
 nx_timer_ctx nx_timer_ctxs[OSAL_NX_MAX_TIMERS];
@@ -168,7 +168,10 @@ void nx_timer_worker(void* arg) noexcept
     }
     if (ctx->auto_reload && ctx->active)
     {
-        work_queue(LPWORK, &ctx->work, nx_timer_worker, ctx, ctx->period_ticks);
+        if (work_queue(LPWORK, &ctx->work, nx_timer_worker, ctx, ctx->period_ticks) < 0)
+        {
+            ctx->active.store(false, std::memory_order_release);
+        }
     }
     ctx->callback_gate.store(false, std::memory_order_release);
 }
@@ -290,17 +293,24 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t /*timeout*/) noexcept
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
-        auto*     tid = static_cast<pthread_t*>(handle->native);
-        const int rc  = pthread_join(*tid, nullptr);
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        auto* tid = static_cast<pthread_t*>(handle->native);
+        if (pthread_join(*tid, nullptr) != 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete tid;
         handle->native = nullptr;
-        return (rc == 0) ? osal::ok() : osal::error_code::unknown;
+        return osal::ok();
     }
 
     osal::result osal_thread_detach(osal::active_traits::thread_handle_t* handle) noexcept
@@ -310,7 +320,10 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* tid = static_cast<pthread_t*>(handle->native);
-        pthread_detach(*tid);
+        if (pthread_detach(*tid) != 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete tid;
         handle->native = nullptr;
         return osal::ok();
@@ -361,7 +374,10 @@ extern "C"
         };
         ts.tv_sec  = static_cast<time_t>(ms / 1000U);
         ts.tv_nsec = static_cast<long>((ms % 1000U) * 1'000'000L);
-        nanosleep(&ts, nullptr);
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+        {
+            // Resume the unslept portion after a handled signal.
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -392,7 +408,10 @@ extern "C"
             return osal::ok();
         }
         auto* m = static_cast<mutex_t*>(handle->native);
-        nxmutex_destroy(m);
+        if (nxmutex_destroy(m) < 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete m;
         handle->native = nullptr;
         return osal::ok();
@@ -689,6 +708,17 @@ extern "C"
         return osal::ok();
     }
 
+    [[nodiscard]] static osal::result queue_wait(nx_queue_obj& queue, bool sending, osal::tick_t ticks) noexcept
+    {
+        return osal::detail::lock_ready_queue(
+            queue, sending, ticks, ms_to_abs_timespec_cond,
+            [](pthread_mutex_t* mutex, const timespec&, osal::tick_t budget) noexcept
+            {
+                const auto abs = osal::detail::backend_timeout_adapter::to_abs_timespec(CLOCK_REALTIME, budget);
+                return pthread_mutex_timedlock(mutex, &abs);
+            });
+    }
+
     osal::result osal_queue_send(osal::active_traits::queue_handle_t* handle, const void* item,
                                  osal::tick_t timeout_ticks) noexcept
     {
@@ -698,28 +728,9 @@ extern "C"
         }
         auto* q = static_cast<nx_queue_obj*>(handle->native);
 
-        pthread_mutex_lock(&q->mutex);
-        while (q->count == q->capacity)
+        if (const auto status = queue_wait(*q, true, timeout_ticks); !status.ok())
         {
-            if (timeout_ticks == osal::NO_WAIT)
-            {
-                pthread_mutex_unlock(&q->mutex);
-                return osal::error_code::would_block;
-            }
-            if (timeout_ticks == osal::WAIT_FOREVER)
-            {
-                pthread_cond_wait(&q->not_full, &q->mutex);
-            }
-            else
-            {
-                const struct timespec abs = ms_to_abs_timespec_cond(timeout_ticks);
-                const int             rc  = pthread_cond_timedwait(&q->not_full, &q->mutex, &abs);
-                if (rc == ETIMEDOUT)
-                {
-                    pthread_mutex_unlock(&q->mutex);
-                    return osal::error_code::timeout;
-                }
-            }
+            return status;
         }
 
         const int rc = mq_send(q->mq, static_cast<const char*>(item), q->item_size, 0);
@@ -754,28 +765,9 @@ extern "C"
         }
         auto* q = static_cast<nx_queue_obj*>(handle->native);
 
-        pthread_mutex_lock(&q->mutex);
-        while (q->count == 0U)
+        if (const auto status = queue_wait(*q, false, timeout_ticks); !status.ok())
         {
-            if (timeout_ticks == osal::NO_WAIT)
-            {
-                pthread_mutex_unlock(&q->mutex);
-                return osal::error_code::would_block;
-            }
-            if (timeout_ticks == osal::WAIT_FOREVER)
-            {
-                pthread_cond_wait(&q->not_empty, &q->mutex);
-            }
-            else
-            {
-                const struct timespec abs = ms_to_abs_timespec_cond(timeout_ticks);
-                const int             rc  = pthread_cond_timedwait(&q->not_empty, &q->mutex, &abs);
-                if (rc == ETIMEDOUT)
-                {
-                    pthread_mutex_unlock(&q->mutex);
-                    return osal::error_code::timeout;
-                }
-            }
+            return status;
         }
 
         if (q->cache_valid)
@@ -822,28 +814,9 @@ extern "C"
         }
 
         auto* q = static_cast<nx_queue_obj*>(handle->native);
-        pthread_mutex_lock(&q->mutex);
-        while (q->count == 0U)
+        if (const auto status = queue_wait(*q, false, timeout_ticks); !status.ok())
         {
-            if (timeout_ticks == osal::NO_WAIT)
-            {
-                pthread_mutex_unlock(&q->mutex);
-                return osal::error_code::would_block;
-            }
-            if (timeout_ticks == osal::WAIT_FOREVER)
-            {
-                pthread_cond_wait(&q->not_empty, &q->mutex);
-            }
-            else
-            {
-                const struct timespec abs = ms_to_abs_timespec_cond(timeout_ticks);
-                const int             rc  = pthread_cond_timedwait(&q->not_empty, &q->mutex, &abs);
-                if (rc == ETIMEDOUT)
-                {
-                    pthread_mutex_unlock(&q->mutex);
-                    return osal::error_code::timeout;
-                }
-            }
+            return status;
         }
 
         if (!q->cache_valid)
@@ -932,7 +905,6 @@ extern "C"
         ctx.period_ticks = static_cast<uint32_t>(period_ticks);
         ctx.auto_reload  = auto_reload;
         ctx.active       = false;
-        ctx.ever_started.store(false, std::memory_order_relaxed);
         ctx.callback_gate.store(false, std::memory_order_relaxed);
 
         handle->native = reinterpret_cast<void*>(static_cast<intptr_t>(idx + 1));
@@ -948,15 +920,14 @@ extern "C"
         const long idx = static_cast<long>(reinterpret_cast<intptr_t>(handle->native)) - 1;
         if (idx >= 0 && idx < OSAL_NX_MAX_TIMERS)
         {
-            auto& ctx = nx_timer_ctxs[idx];
-            // work_cancel does not join an executing callback or its requeue.
-            if (ctx.ever_started.load(std::memory_order_acquire))
+            auto&      ctx     = nx_timer_ctxs[idx];
+            const auto stopped = osal_timer_stop(handle);
+            if (!stopped.ok())
             {
-                return osal::error_code::not_supported;
+                return stopped;
             }
-            ctx.active = false;
-            work_cancel(LPWORK, &ctx.work);
-            ctx.fn = nullptr;
+            ctx.arg = nullptr;
+            ctx.fn  = nullptr;
             ctx.used.store(false, std::memory_order_release);
         }
         handle->native = nullptr;
@@ -975,7 +946,7 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto& ctx = nx_timer_ctxs[idx];
-        if (ctx.ever_started.exchange(true, std::memory_order_acq_rel))
+        if (ctx.active.load(std::memory_order_acquire) || ctx.callback_gate.load(std::memory_order_acquire))
         {
             return osal::error_code::not_supported;
         }
@@ -1003,11 +974,17 @@ extern "C"
         auto& ctx = nx_timer_ctxs[idx];
         if (ctx.callback_gate.exchange(true, std::memory_order_acquire))
         {
-            return osal::error_code::not_supported;
+            return osal::error_code::would_block;
         }
-        ctx.active = false;
-        work_cancel(LPWORK, &ctx.work);
+        // The gate excludes periodic requeue. Synchronous cancellation
+        // also fences a worker dequeued before it could acquire the gate.
+        ctx.active       = false;
+        const int status = work_cancel_sync(LPWORK, &ctx.work);
         ctx.callback_gate.store(false, std::memory_order_release);
+        if (status < 0 && status != -ENOENT)
+        {
+            return osal::error_code::unknown;
+        }
         return osal::ok();
     }
 
@@ -1103,7 +1080,10 @@ extern "C"
             return osal::ok();
         }
         auto* obj = static_cast<nx_condvar_obj*>(handle->native);
-        nxsem_destroy(&obj->sem);
+        if (nxsem_destroy(&obj->sem) < 0)
+        {
+            return osal::error_code::unknown;
+        }
         delete obj;
         handle->native = nullptr;
         return osal::ok();

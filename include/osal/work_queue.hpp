@@ -2,8 +2,8 @@
 /// @file work_queue.hpp
 /// @brief OSAL work queue — deferred callback execution
 /// @details Provides osal::work_queue for posting work items (function + arg)
-///          to a dedicated worker thread.  On backends with native work queues
-///          (Zephyr k_work_queue, NuttX work_queue(), VxWorks jobQueueLib) the
+///          to a worker thread.  On backends with native work queues
+///          (Zephyr k_work_queue, NuttX work_queue()) the
 ///          native primitive is used directly.  On all other backends, a
 ///          thread + ring-buffer emulation is provided automatically.
 ///
@@ -140,9 +140,9 @@ struct work_queue_config
     const char* name        = "wq";     ///< Optional human-readable debug name.
 };
 
-/// @brief OSAL work queue — deferred execution of callbacks on a dedicated thread.
+/// @brief OSAL work queue — deferred execution of callbacks on a worker thread.
 ///
-/// @details On backends with native work queue support (Zephyr, NuttX, VxWorks),
+/// @details On backends with native work queue support (Zephyr, NuttX),
 ///          the native primitive is used.  On all other backends, an emulated
 ///          implementation is provided using a thread + ring buffer + condvar.
 ///
@@ -240,17 +240,20 @@ public:
 
     // ---- control -----------------------------------------------------------
 
-    /// @brief Blocks until all currently-queued items have been executed.
+    /// @brief Waits for the current work to finish or be cancelled.
     /// @param[in] timeout Maximum wait; negative waits indefinitely and zero
     ///                    performs a non-blocking check.
-    /// @retval osal::ok()                  All queued work completed.
+    /// @retval osal::ok()                  All captured work completed or was cancelled.
     /// @retval error_code::timeout         The wait expired.
     /// @retval error_code::not_initialized The work queue is not initialized.
     /// @par Other errors
     /// Backend errors are returned unchanged.
     /// @details Thread context only; concurrent submissions may affect the
     ///          backend's definition of completion. Producers must be quiesced
-    ///          before shutdown or cancel_all().
+    ///          before shutdown or cancel_all(). On pthread and shared emulated
+    ///          queues, a flush snapshots accepted work without consuming capacity.
+    ///          Cancellation discards pending work but a running callback must
+    ///          still return. Later submissions do not extend the snapshot.
     [[nodiscard]] result flush(milliseconds timeout = milliseconds{5000}) noexcept
     {
         const tick_t ticks  = (timeout.count() < 0) ? WAIT_FOREVER : clock_utils::ms_to_ticks(timeout);
@@ -262,7 +265,11 @@ public:
             {
                 operations_.contended();
             }
-            (void)pending();
+            // A backlog query takes the backend lock and can outlive a poll or deadline.
+            if (ticks == WAIT_FOREVER)
+            {
+                (void)pending();
+            }
         }
         return status;
     }

@@ -346,10 +346,26 @@ thread executes them in FIFO order.
 | --- | --- |
 | `submit(fn, arg)` | Enqueue a work item for execution |
 | `submit_from_isr(fn, arg)` | ISR-safe submit (native backends only) |
-| `flush(timeout)` | Block until all queued items have been executed |
+| `flush(timeout)` | Wait for the current work to complete or be cancelled |
 | `cancel_all()` | Discard all pending (not yet executing) items |
 | `pending()` | Number of items currently in the queue |
 | `valid()` | True if the work queue was created successfully |
+
+The pthread and shared emulated implementations capture the submitted count
+under the queue mutex. A flush uses no ring slots, even when the queue is
+full. A zero timeout only checks progress. After `cancel_all()`, discarded
+items count as settled once any running callback returns. A successful
+flush therefore does not prove every submitted callback ran. Quiesce
+producers before cancellation or shutdown and keep running callbacks'
+arguments alive until they return.
+
+The shared emulation uses one binary semaphore wake per idle-to-active
+transition. The worker clears its awake flag only while holding the queue
+mutex and observing an empty ring. Cancelling queued work leaves any outstanding
+wake intact. The worker removes one item at a time and runs it outside the
+lock, so cancellation can still discard the remaining suffix. Both pthread
+and emulated workers update progress after each callback and broadcast only
+when flush waiters are registered.
 
 ### Work Queue Native vs Emulated
 
@@ -362,8 +378,10 @@ thread executes them in FIFO order.
 Compile-time detection:
 
 ```cpp
-if constexpr (osal::active_capabilities::has_native_work_queue) {
-    wq.submit_from_isr(handler, ctx);  // safe in ISR context
+if constexpr (osal::active_capabilities::has_isr_work_queue_submit) {
+    const auto status = wq.submit_from_isr(handler, ctx);
+    // Account for overflow or another submission error in the ISR.
+    (void)status;
 }
 ```
 
@@ -443,7 +461,8 @@ until another thread signals the condition.
 | `wait_for(mutex&, ms)` | Timed wait; returns `true` if notified, `false` on timeout |
 | `notify_one()` | Wake one waiting thread |
 | `notify_all()` | Wake all waiting threads |
-| `valid()` | True if the condvar was created successfully |
+| `valid()` | True while the wrapper owns the condition variable |
+| `close()` | Release the quiescent condition variable and retain ownership on failure |
 
 ### Condition Variable Native vs Emulated
 
@@ -464,9 +483,9 @@ if constexpr (osal::active_capabilities::has_native_condvar) {
 
 ## Memory Pool
 
-`osal::memory_pool` provides a deterministic fixed-size block allocator with
-O(1) alloc/free and zero fragmentation.  The caller supplies the backing
-storage buffer.
+`osal::memory_pool` allocates fixed-size blocks from caller-supplied storage.
+The shared implementation returns blocks in constant time under the guard.
+Allocation can scan up to one bitmap word per 32 configured blocks.
 
 ### Memory Pool API Surface
 
@@ -477,7 +496,16 @@ storage buffer.
 | `deallocate(block)` | Return a block to the pool |
 | `available()` | Number of blocks currently free |
 | `block_size()` | Size of each block in bytes |
-| `valid()` | True if the pool was created successfully |
+| `valid()` | True while the wrapper owns the pool |
+| `close()` | Release the quiescent pool and retain ownership on failure |
+
+Return all blocks before closing. On failure keep the pool and storage alive
+and retry only `close()`. Destruction invokes the fatal hook if cleanup fails.
+
+The emulated allocator marks the last bitmap word’s padding as occupied
+during creation. Its cursor skips words known to be full. Freeing a block
+in an earlier word moves the cursor back under the same guard. A fragmented
+pool can still require a scan of multiple words.
 
 ### Memory Pool Native vs Emulated
 
@@ -548,7 +576,8 @@ readers may hold the lock concurrently; a writer requires exclusive access.
 | `write_lock()` | Acquire exclusive (write) access — blocking |
 | `write_lock_for(ms)` | Timed exclusive lock |
 | `write_unlock()` | Release write lock |
-| `valid()` | True if the rwlock was created successfully |
+| `valid()` | True while the wrapper owns the lock |
+| `close()` | Release a quiescent lock and retain ownership on failure |
 
 RAII guards:
 
@@ -557,6 +586,9 @@ osal::rwlock rw;
 { osal::rwlock::read_guard  rg{rw}; /* shared read */ }
 { osal::rwlock::write_guard wg{rw}; /* exclusive write */ }
 ```
+
+Both guards require successful acquisition and exactly one release.
+See [guard failure handling](threading_model.md#read-and-write-guards).
 
 ### Read-Write Lock Native vs Emulated
 
@@ -601,6 +633,8 @@ the group alive until deferred updates complete.
 | `wait_any(bits, …)` | Block until **any** of the requested bits are set |
 | `wait_all(bits, …)` | Block until **all** of the requested bits are set |
 | `set_isr(bits)` | ISR-safe set (see ISR safety table) |
+| `valid()` | True while the wrapper owns the event group |
+| `close()` | Release a quiescent event group and retain ownership on failure |
 
 ### Event Flags Native vs Emulated
 
@@ -688,7 +722,8 @@ bytes for the stream lifetime.
 | `available()` | Bytes currently in the ring |
 | `free_space()` | Bytes that can be written without blocking |
 | `reset()` | Discard all buffered data (single-thread only) |
-| `valid()` | True if initialisation succeeded |
+| `valid()` | True while the wrapper owns the buffer |
+| `close()` | Release the quiescent buffer and retain ownership on failure |
 
 ### Template Parameters
 
@@ -762,7 +797,8 @@ This framing is transparent to the user.  The maximum payload per message is
 | `next_message_size()` | Payload size of the next queued message (0 if empty) |
 | `free_space()` | Maximum payload that can be enqueued without blocking |
 | `reset()` | Discard all queued messages (single-thread only) |
-| `valid()` | True if initialisation succeeded |
+| `valid()` | True while the wrapper owns the buffer |
+| `close()` | Release the quiescent buffer and retain ownership on failure |
 
 ### Length-Prefix Type
 
@@ -913,7 +949,8 @@ barrier APIs.
 | --- | --- |
 | `barrier(count)` | Construct a barrier for `count` threads.  `count == 0` is rejected as invalid. |
 | `wait()` | Block until `count` threads have called `wait()`.  Returns `barrier_serial` for the serial thread and `ok` for all others. |
-| `valid()` | Returns `true` if the native or shared-emulated handle was initialised successfully. |
+| `valid()` | True while the wrapper owns the barrier |
+| `close()` | Release the quiescent barrier and retain ownership on failure |
 
 ### Barrier Native vs Emulated
 

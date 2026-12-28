@@ -22,10 +22,18 @@ TEST_CASE("portable event and stream contracts")
     osal_test::verify_event_and_stream_contracts(check_feature);
 }
 
+#if defined(OSAL_BACKEND_BAREMETAL)
+TEST_CASE("bare-metal queue and semaphore expiry and recovery")
+{
+    osal_test::verify_queue_and_semaphore_contracts(check_feature);
+}
+#endif
+
 #if defined(OSAL_BACKEND_LINUX) || defined(OSAL_BACKEND_POSIX)
 TEST_CASE("portable queue and semaphore contracts")
 {
     osal_test::verify_queue_and_semaphore_contracts(check_feature);
+    osal_test::verify_mutex_contention(check_feature, nullptr, 0U);
 }
 
 TEST_CASE("portable notifications")

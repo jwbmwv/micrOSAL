@@ -18,6 +18,7 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
 
 #include <osal/detail/atomic_compat.hpp>
 #include <cstdint>
@@ -32,6 +33,12 @@
 #define OSAL_EMULATED_MPOOL_POOL_SIZE 8U
 #endif
 
+#ifndef OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS
+/// @brief Maximum wait before checking for permits deferred by a failed rollback.
+#define OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS 16U
+#endif
+static_assert(OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS > 0 && OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS < osal::WAIT_FOREVER);
+
 #ifndef OSAL_EMULATED_MPOOL_MAX_BLOCKS
 /// @brief Maximum number of blocks any single emulated memory pool can manage.
 ///        Determines the bitmap array size.  ceil(MAX_BLOCKS/32) uint32_t words
@@ -44,64 +51,24 @@ namespace  // anonymous — internal to the including TU
 
 static constexpr std::size_t kMpoolBitmapWords = (OSAL_EMULATED_MPOOL_MAX_BLOCKS + 31U) / 32U;
 
+using pool_count = std::conditional_t<(OSAL_EMULATED_MPOOL_MAX_BLOCKS <= UINT16_MAX), std::uint16_t, std::size_t>;
+
 struct emulated_pool_obj
 {
-    std::uint8_t* buffer;                     ///< Caller-supplied backing storage.
-    std::size_t   block_size;                 ///< Size of each block in bytes.
-    std::size_t   block_count;                ///< Total number of blocks.
-    std::uint32_t bitmap[kMpoolBitmapWords];  ///< 1 = allocated, 0 = free.
-    std::size_t   bitmap_words;               ///< Number of uint32_t entries actually used.
-    std::size_t   available;                  ///< Current number of free blocks.
+    std::uint8_t*           buffer;                     ///< Caller-supplied backing storage.
+    std::size_t             block_size;                 ///< Size of each block in bytes.
+    std::uint32_t           bitmap[kMpoolBitmapWords];  ///< 1 = allocated, 0 = free.
+    pool_count              block_count;                ///< Total number of blocks.
+    pool_count              first_word;                 ///< All earlier words are full.
+    std::atomic<pool_count> deferred;                   ///< Free permits that could not be posted on rollback.
+    pool_count              available;                  ///< Current number of free blocks.
 
     osal::active_traits::mutex_handle_t     guard;  ///< Protects bitmap + available.
     osal::active_traits::semaphore_handle_t sem;    ///< Counting sem — free block count.
 };
 
-static emulated_pool_obj emu_mpool_pool[OSAL_EMULATED_MPOOL_POOL_SIZE];
-static std::atomic_bool  emu_mpool_used[OSAL_EMULATED_MPOOL_POOL_SIZE];
-
-static emulated_pool_obj* emu_mpool_acquire() noexcept
-{
-    if constexpr (osal::diagnostics_enabled)
-    {
-        osal::diagnostics(osal::diagnostic_resource::emulated_memory_pool).set_capacity(OSAL_EMULATED_MPOOL_POOL_SIZE);
-    }
-    for (std::size_t i = 0U; i < OSAL_EMULATED_MPOOL_POOL_SIZE; ++i)
-    {
-        if (!emu_mpool_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            if constexpr (osal::diagnostics_enabled)
-            {
-                osal::diagnostics(osal::diagnostic_resource::emulated_memory_pool).acquire();
-            }
-            return &emu_mpool_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_mpool_release(emulated_pool_obj* p) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_MPOOL_POOL_SIZE; ++i)
-    {
-        if (&emu_mpool_pool[i] == p)
-        {
-            if constexpr (osal::diagnostics_enabled)
-            {
-                osal::diagnostics(osal::diagnostic_resource::emulated_memory_pool).release();
-            }
-            emu_mpool_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
-}
-
-static std::uint32_t pool_bitmap_word_mask(const emulated_pool_obj* p, std::size_t word_index) noexcept
-{
-    const std::size_t word_base = word_index * 32U;
-    const std::size_t remaining = p->block_count - word_base;
-    return (remaining >= 32U) ? 0xFFFFFFFFU : ((std::uint32_t{1} << remaining) - 1U);
-}
+static emulated_pool_obj emu_mpool_pool[OSAL_EMULATED_MPOOL_POOL_SIZE]{};
+static emu_slot_pool<emu_mpool_pool, osal::diagnostic_resource::emulated_memory_pool> emu_mpool_slots;
 
 static unsigned pool_first_free_bit(std::uint32_t free_mask) noexcept
 {
@@ -122,14 +89,16 @@ static unsigned pool_first_free_bit(std::uint32_t free_mask) noexcept
 /// or block_count if none is free (should not happen when called under sem).
 static std::size_t pool_bitmap_alloc(emulated_pool_obj* p) noexcept
 {
-    for (std::size_t w = 0; w < p->bitmap_words; ++w)
+    for (std::size_t w = p->first_word; w * 32U < p->block_count; ++w)
     {
-        const std::uint32_t free_mask = static_cast<std::uint32_t>(~p->bitmap[w]) & pool_bitmap_word_mask(p, w);
+        const std::uint32_t free_mask = static_cast<std::uint32_t>(~p->bitmap[w]);
         if (free_mask != 0U)
         {
             const unsigned    b   = pool_first_free_bit(free_mask);
             const std::size_t idx = w * 32U + b;
             p->bitmap[w] |= (std::uint32_t{1} << b);
+            // Leave the cursor on a just-filled word for immediate reuse.
+            p->first_word = static_cast<pool_count>(w);
             --p->available;
             return idx;
         }
@@ -143,6 +112,10 @@ static void pool_bitmap_free(emulated_pool_obj* p, std::size_t idx) noexcept
     const std::size_t w = idx / 32U;
     const unsigned    b = static_cast<unsigned>(idx % 32U);
     p->bitmap[w] &= ~(1U << b);
+    if (w < p->first_word)
+    {
+        p->first_word = static_cast<pool_count>(w);
+    }
     ++p->available;
 }
 
@@ -165,37 +138,43 @@ osal::result osal_memory_pool_create(osal::active_traits::memory_pool_handle_t* 
         return osal::error_code::invalid_argument;
     }
 
-    auto* pool = emu_mpool_acquire();
+    auto* pool = emu_mpool_slots.acquire();
     if (!pool)
     {
         return osal::error_code::out_of_resources;
     }
 
-    pool->buffer       = static_cast<std::uint8_t*>(buffer);
-    pool->block_size   = block_size;
-    pool->block_count  = block_count;
-    pool->available    = block_count;
-    pool->bitmap_words = (block_count + 31U) / 32U;
-
-    if (pool->bitmap_words > kMpoolBitmapWords) [[unlikely]]
+    pool->buffer     = static_cast<std::uint8_t*>(buffer);
+    pool->block_size = block_size;
+    pool->deferred.store(0U, std::memory_order_relaxed);
+    pool->first_word = 0U;
+    if (block_count > OSAL_EMULATED_MPOOL_MAX_BLOCKS)
     {
-        emu_mpool_release(pool);
-        return osal::error_code::invalid_argument;  // Too many blocks for static bitmap.
+        emu_mpool_slots.release(pool);
+        return osal::error_code::invalid_argument;
     }
-    std::memset(pool->bitmap, 0, pool->bitmap_words * sizeof(std::uint32_t));
+    pool->block_count = static_cast<pool_count>(block_count);
+    pool->available   = pool->block_count;
+    const auto words  = (block_count + 31U) / 32U;
+    std::memset(pool->bitmap, 0, words * sizeof(std::uint32_t));
+    // Mark padding occupied once, outside the allocation path.
+    if (const auto tail = block_count % 32U; tail != 0U)
+    {
+        pool->bitmap[words - 1U] = UINT32_MAX << tail;
+    }
 
     // Create the mutex (non-recursive).
     if (!osal_mutex_create(&pool->guard, false).ok())
     {
-        emu_mpool_release(pool);
+        emu_mpool_slots.release(pool);
         return osal::error_code::out_of_resources;
     }
 
     // Counting semaphore — initial = block_count, max = block_count.
     if (!osal_semaphore_create(&pool->sem, static_cast<unsigned>(block_count), static_cast<unsigned>(block_count)).ok())
     {
-        osal_mutex_destroy(&pool->guard);
-        emu_mpool_release(pool);
+        osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&pool->guard));
+        emu_mpool_slots.release(pool);
         return osal::error_code::out_of_resources;
     }
 
@@ -211,15 +190,51 @@ osal::result osal_memory_pool_destroy(osal::active_traits::memory_pool_handle_t*
     }
     auto* pool = static_cast<emulated_pool_obj*>(handle->native);
 
-    osal_semaphore_destroy(&pool->sem);
-    osal_mutex_destroy(&pool->guard);
-    emu_mpool_release(pool);
+    if (pool->sem.native)
+    {
+        if (const auto result = osal_semaphore_destroy(&pool->sem); !result.ok())
+        {
+            return result;
+        }
+    }
+    if (pool->guard.native)
+    {
+        if (const auto result = osal_mutex_destroy(&pool->guard); !result.ok())
+        {
+            return result;
+        }
+    }
+    emu_mpool_slots.release(pool);
     handle->native = nullptr;
     return osal::ok();
 }
 
-// Attempts a non-blocking semaphore take and, if successful, claims the
-// first free bitmap slot.
+// A failed timed rollback cannot touch the guarded bitmap. Transfer its
+// permit to the next allocator instead. The two permit sources are disjoint.
+static bool pool_claim_deferred(emulated_pool_obj* pool) noexcept
+{
+    auto count = pool->deferred.load(std::memory_order_relaxed);
+    while (count != 0U)
+    {
+        if (pool->deferred.compare_exchange_weak(count, count - 1U, std::memory_order_relaxed))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void* pool_claim_locked(emulated_pool_obj* pool) noexcept
+{
+    const auto idx = pool_bitmap_alloc(pool);
+    if (idx >= pool->block_count)
+    {
+        osal::detail::sync_failure("pool permit mismatch", osal::error_code::underflow);
+    }
+    osal::detail::require_ownership(osal_mutex_unlock(&pool->guard));
+    return pool->buffer + idx * pool->block_size;
+}
+
 void* osal_memory_pool_allocate(osal::active_traits::memory_pool_handle_t* handle) noexcept
 {
     if (!handle || !handle->native) [[unlikely]]
@@ -227,25 +242,17 @@ void* osal_memory_pool_allocate(osal::active_traits::memory_pool_handle_t* handl
         return nullptr;
     }
     auto* pool = static_cast<emulated_pool_obj*>(handle->native);
-
-    // Non-blocking: try to take the semaphore.
-    if (!osal_semaphore_try_take(&pool->sem).ok())
+    // Never consume a permit before a fallible nonblocking guard acquisition.
+    if (!osal_mutex_try_lock(&pool->guard).ok())
     {
-        return nullptr;  // Pool exhausted.
-    }
-
-    osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER);
-    const std::size_t idx = pool_bitmap_alloc(pool);
-    osal_mutex_unlock(&pool->guard);
-
-    if (idx >= pool->block_count)
-    {
-        // Should not happen (sem said a slot was free).  Give the sem back.
-        osal_semaphore_give(&pool->sem);
         return nullptr;
     }
-
-    return pool->buffer + idx * pool->block_size;
+    if (!pool_claim_deferred(pool) && !osal_semaphore_try_take(&pool->sem).ok())
+    {
+        osal::detail::require_ownership(osal_mutex_unlock(&pool->guard));
+        return nullptr;
+    }
+    return pool_claim_locked(pool);
 }
 
 void* osal_memory_pool_allocate_timed(osal::active_traits::memory_pool_handle_t* handle,
@@ -257,23 +264,50 @@ void* osal_memory_pool_allocate_timed(osal::active_traits::memory_pool_handle_t*
     }
     auto* pool = static_cast<emulated_pool_obj*>(handle->native);
 
-    // Blocking take — waits up to timeout_ticks for a free block.
-    if (!osal_semaphore_take(&pool->sem, timeout_ticks).ok())
+    if (timeout_ticks == osal::NO_WAIT)
     {
-        return nullptr;  // Timeout — pool exhausted.
+        return osal_memory_pool_allocate(handle);
     }
 
-    osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER);
-    const std::size_t idx = pool_bitmap_alloc(pool);
-    osal_mutex_unlock(&pool->guard);
-
-    if (idx >= pool->block_count)
+    // A failed rollback post cannot wake an existing semaphore sleeper.
+    // Bound each sleep so even an infinite wait observes deferred permits.
+    constexpr osal::tick_t probe_ticks = OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS;
+    const emu_deadline     deadline{timeout_ticks};
+    auto                   remaining = timeout_ticks;
+    while (!pool_claim_deferred(pool))
     {
-        osal_semaphore_give(&pool->sem);
+        const auto wait  = remaining < probe_ticks ? remaining : probe_ticks;
+        const auto taken = osal_semaphore_take(&pool->sem, wait);
+        if (taken.ok())
+        {
+            break;
+        }
+        if (taken != osal::error_code::timeout)
+        {
+            return nullptr;
+        }
+        remaining = deadline.remaining();
+        if (remaining == osal::NO_WAIT)
+        {
+            // A permit deferred during the last sleep still gets an immediate guard check.
+            if (!pool_claim_deferred(pool))
+            {
+                return nullptr;
+            }
+            break;
+        }
+    }
+    remaining = deadline.remaining();
+    if (!osal_mutex_lock(&pool->guard, remaining).ok())
+    {
+        // Retry a transient post failure so an existing sleeper can proceed.
+        if (!osal_semaphore_give(&pool->sem).ok() && !osal_semaphore_give(&pool->sem).ok())
+        {
+            pool->deferred.fetch_add(1U, std::memory_order_relaxed);
+        }
         return nullptr;
     }
-
-    return pool->buffer + idx * pool->block_size;
+    return pool_claim_locked(pool);
 }
 
 // Validates that block is pointer-aligned within the pool's backing
@@ -302,21 +336,26 @@ osal::result osal_memory_pool_deallocate(osal::active_traits::memory_pool_handle
 
     const std::size_t idx = offset / pool->block_size;
 
-    osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER);
-    const std::size_t w = idx / 32U;
-    const unsigned    b = static_cast<unsigned>(idx % 32U);
+    if (const auto locked = osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
+    const emu_scoped_unlock release{pool->guard};
+    const std::size_t       w = idx / 32U;
+    const unsigned          b = static_cast<unsigned>(idx % 32U);
     if ((pool->bitmap[w] & (1U << b)) == 0U)
     {
         // Double-free detected.
-        osal_mutex_unlock(&pool->guard);
         return osal::error_code::invalid_argument;
     }
-    pool_bitmap_free(pool, idx);
-    osal_mutex_unlock(&pool->guard);
-
-    // Signal that a block is available.
-    osal_semaphore_give(&pool->sem);
-    return osal::ok();
+    // A woken allocator must acquire this guard before inspecting the bitmap.
+    // On a failed post the caller still owns the block and can retry.
+    const auto posted = osal_semaphore_give(&pool->sem);
+    if (posted.ok())
+    {
+        pool_bitmap_free(pool, idx);
+    }
+    return posted;
 }
 
 std::size_t osal_memory_pool_available(const osal::active_traits::memory_pool_handle_t* handle) noexcept
@@ -326,8 +365,11 @@ std::size_t osal_memory_pool_available(const osal::active_traits::memory_pool_ha
         return 0U;
     }
     auto* pool = static_cast<emulated_pool_obj*>(handle->native);
-    (void)osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER);
-    const std::size_t available = pool->available;
-    (void)osal_mutex_unlock(&pool->guard);
+    if (!osal_mutex_lock(&pool->guard, osal::WAIT_FOREVER).ok())
+    {
+        return 0U;
+    }
+    const emu_scoped_unlock release{pool->guard};
+    const std::size_t       available = pool->available;
     return available;
 }

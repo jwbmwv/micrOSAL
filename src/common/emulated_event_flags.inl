@@ -32,6 +32,7 @@
 /// @copyright Copyright (c) 2026 James Baldwin. AI-assisted — see NOTICE.
 
 #pragma once
+#include "emulated_support.inl"
 
 #include <osal/detail/atomic_compat.hpp>
 
@@ -99,8 +100,8 @@ struct emu_ef_waiter
     osal::active_traits::semaphore_handle_t sem;           ///< Binary semaphore for this waiter.
     std::atomic_bool                        in_use;        ///< Slot is occupied by a waiting thread.
     std::atomic_bool                        wake_pending;  ///< A wake token is already pending for this waiter.
-    osal::event_bits_t                      wait_bits;
-    bool                                    wait_all;
+    std::atomic<osal::event_bits_t>         wait_bits;
+    std::atomic_bool                        wait_all;
 };
 
 struct emu_ef_obj
@@ -108,36 +109,11 @@ struct emu_ef_obj
     osal::active_traits::mutex_handle_t guard;                                  ///< Protects bits and waiter array.
     emu_ef_waiter                       waiters[OSAL_EVENT_FLAGS_MAX_WAITERS];  ///< Per-waiter semaphore slots.
     std::atomic<std::size_t>            active_waiter_words[emu_ef_active_word_count];
-    std::atomic<osal::event_bits_t>     bits;          ///< The flag bits.
-    std::atomic<std::size_t>            waiter_count;  ///< Active waiters for wake fast-paths.
+    std::atomic<osal::event_bits_t>     bits;  ///< The flag bits.
 };
 
-static emu_ef_obj       emu_ef_pool[OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE];
-static std::atomic_bool emu_ef_used[OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE];
-
-static emu_ef_obj* emu_ef_acquire() noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE; ++i)
-    {
-        if (!emu_ef_used[i].exchange(true, std::memory_order_acq_rel))
-        {
-            return &emu_ef_pool[i];
-        }
-    }
-    return nullptr;
-}
-
-static void emu_ef_release(emu_ef_obj* p) noexcept
-{
-    for (std::size_t i = 0U; i < OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE; ++i)
-    {
-        if (&emu_ef_pool[i] == p)
-        {
-            emu_ef_used[i].store(false, std::memory_order_release);
-            return;
-        }
-    }
-}
+static emu_ef_obj                 emu_ef_pool[OSAL_EMULATED_EVENT_FLAGS_POOL_SIZE]{};
+static emu_slot_pool<emu_ef_pool> emu_ef_slots;
 
 static bool emu_ef_waiter_matches(const emu_ef_waiter& waiter, osal::event_bits_t bits) noexcept
 {
@@ -157,8 +133,9 @@ static void emu_ef_mark_waiter_inactive(emu_ef_obj* ef, std::size_t slot_index) 
     ef->active_waiter_words[word_index].fetch_and(~emu_ef_slot_word_mask(slot_index), std::memory_order_release);
 }
 
-static void emu_ef_wake_matching_common(emu_ef_obj* ef, osal::event_bits_t bits, bool isr) noexcept
+static osal::result emu_ef_wake_matching_common(emu_ef_obj* ef, osal::event_bits_t bits, bool isr) noexcept
 {
+    osal::result status = osal::ok();
     for (std::size_t word_index = 0U; word_index < emu_ef_active_word_count; ++word_index)
     {
         std::size_t active_slots =
@@ -173,19 +150,18 @@ static void emu_ef_wake_matching_common(emu_ef_obj* ef, osal::event_bits_t bits,
             if (waiter.in_use.load(std::memory_order_acquire) && emu_ef_waiter_matches(waiter, bits) &&
                 !waiter.wake_pending.exchange(true, std::memory_order_acq_rel))
             {
-                if (isr)
+                const auto posted = isr ? osal_semaphore_give_isr(&waiter.sem) : osal_semaphore_give(&waiter.sem);
+                if (!posted.ok())
                 {
-                    osal_semaphore_give_isr(&waiter.sem);
-                }
-                else
-                {
-                    osal_semaphore_give(&waiter.sem);
+                    waiter.wake_pending.store(false, std::memory_order_release);
+                    status = posted;
                 }
             }
 
             active_slots &= (active_slots - 1U);
         }
     }
+    return status;
 }
 
 static emu_ef_waiter* emu_ef_claim_waiter_slot(emu_ef_obj* ef, std::size_t& slot_index) noexcept
@@ -193,7 +169,7 @@ static emu_ef_waiter* emu_ef_claim_waiter_slot(emu_ef_obj* ef, std::size_t& slot
     for (std::size_t word_index = 0U; word_index < emu_ef_active_word_count; ++word_index)
     {
         const std::size_t valid_mask = emu_ef_active_word_mask(word_index);
-        const std::size_t active     = ef->active_waiter_words[word_index].load(std::memory_order_relaxed) & valid_mask;
+        const std::size_t active     = ef->active_waiter_words[word_index].load(std::memory_order_acquire) & valid_mask;
         const std::size_t free_slots = (~active) & valid_mask;
         if (free_slots == 0U)
         {
@@ -208,26 +184,12 @@ static emu_ef_waiter* emu_ef_claim_waiter_slot(emu_ef_obj* ef, std::size_t& slot
     return nullptr;
 }
 
-// Uses task-context notification APIs for waiters whose predicates match.
-static void emu_ef_wake_matching(emu_ef_obj* ef, osal::event_bits_t bits) noexcept
+static void emu_ef_release_waiter(emu_ef_obj* ef, emu_ef_waiter* waiter) noexcept
 {
-    if (ef->waiter_count.load(std::memory_order_acquire) == 0U)
-    {
-        return;
-    }
-
-    emu_ef_wake_matching_common(ef, bits, false);
-}
-
-// ISR variant uses only ISR-safe notification APIs.
-static void emu_ef_wake_matching_isr(emu_ef_obj* ef, osal::event_bits_t bits) noexcept
-{
-    if (ef->waiter_count.load(std::memory_order_acquire) == 0U)
-    {
-        return;
-    }
-
-    emu_ef_wake_matching_common(ef, bits, true);
+    const std::size_t slot_index = static_cast<std::size_t>(waiter - ef->waiters);
+    waiter->wake_pending.store(false, std::memory_order_relaxed);
+    waiter->in_use.store(false, std::memory_order_release);
+    emu_ef_mark_waiter_inactive(ef, slot_index);
 }
 
 // Shared timed-wait path for wait_any and wait_all.
@@ -242,7 +204,7 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
     {
         return osal::error_code::invalid_argument;
     }
-    auto consume_match = [&]() -> bool
+    auto consume_match = [=]() -> bool
     {
         auto bits = ef->bits.load(std::memory_order_acquire) & wait_bits;
         if (all ? bits != wait_bits : bits == 0U)
@@ -260,26 +222,22 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
         }
         return true;
     };
-    auto release_waiter = [&](emu_ef_waiter* waiter) noexcept
-    {
-        const std::size_t slot_index = static_cast<std::size_t>(waiter - ef->waiters);
-        waiter->wake_pending.store(false, std::memory_order_relaxed);
-        waiter->in_use.store(false, std::memory_order_release);
-        emu_ef_mark_waiter_inactive(ef, slot_index);
-        (void)ef->waiter_count.fetch_sub(1U, std::memory_order_release);
-    };
-
     // ------- Quick check under lock ---------------------------------------
-    osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
+    // Registration and retries share the caller's original budget.
+    const emu_deadline deadline{timeout};
+    if (const auto locked = osal_mutex_lock(&ef->guard, timeout); !locked.ok())
+    {
+        return locked;
+    }
     if (consume_match())
     {
-        osal_mutex_unlock(&ef->guard);
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
         return osal::ok();
     }
 
     if (timeout == osal::NO_WAIT)
     {
-        osal_mutex_unlock(&ef->guard);
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
         return osal::error_code::would_block;
     }
 
@@ -288,62 +246,66 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
     emu_ef_waiter* my_slot       = emu_ef_claim_waiter_slot(ef, my_slot_index);
     if (my_slot == nullptr)
     {
-        osal_mutex_unlock(&ef->guard);
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
         return osal::error_code::out_of_resources;
     }
 
-    (void)osal_semaphore_try_take(&my_slot->sem);
+    if (const auto drained = osal_semaphore_try_take(&my_slot->sem);
+        !drained.ok() && drained != osal::error_code::would_block && drained != osal::error_code::timeout)
+    {
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
+        return drained;
+    }
     my_slot->wait_bits = wait_bits;
     my_slot->wait_all  = all;
     my_slot->wake_pending.store(false, std::memory_order_relaxed);
     my_slot->in_use.store(true, std::memory_order_release);
     emu_ef_mark_waiter_active(ef, my_slot_index);
-    (void)ef->waiter_count.fetch_add(1U, std::memory_order_release);
 
     // Catch bits that were set from ISR after the initial quick-check but
     // before the waiter was fully registered.
     if (consume_match())
     {
-        release_waiter(my_slot);
-        osal_mutex_unlock(&ef->guard);
+        emu_ef_release_waiter(ef, my_slot);
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
         return osal::ok();
     }
-    osal_mutex_unlock(&ef->guard);
+    osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
 
     // ------- Blocking loop ------------------------------------------------
-    // Capture start tick for wrap-safe elapsed comparisons.
-    // Using (now - start) >= timeout is correct across uint32_t rollover:
-    // unsigned subtraction is always well-defined and naturally handles wrap.
-    const osal::tick_t start = osal_clock_ticks();
-
     for (;;)
     {
-        // Determine remaining time.
-        osal::tick_t remaining = osal::WAIT_FOREVER;
-        if (timeout != osal::WAIT_FOREVER)
+        auto remaining = deadline.remaining();
+        if (remaining == osal::NO_WAIT)
         {
-            const osal::tick_t now     = osal_clock_ticks();
-            const osal::tick_t elapsed = now - start;  // wrap-safe
-            if (elapsed >= timeout)
-            {
-                // Timed out.
-                osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
-                release_waiter(my_slot);
-                osal_mutex_unlock(&ef->guard);
-                return osal::error_code::timeout;
-            }
-            remaining = timeout - elapsed;
+            emu_ef_release_waiter(ef, my_slot);
+            return osal::error_code::timeout;
         }
 
         // Block until set() or timeout.
-        osal_semaphore_take(&my_slot->sem, remaining);
+        const auto taken = osal_semaphore_take(&my_slot->sem, remaining);
+        if (!taken.ok())
+        {
+            emu_ef_release_waiter(ef, my_slot);
+            return taken;
+        }
 
-        // Re-check bits under lock.
-        osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
+        // Reacquisition shares the original deadline. An expired budget
+        // still allows an immediate check of the wake that just arrived.
+        remaining = deadline.remaining();
+        if (const auto locked = osal_mutex_lock(&ef->guard, remaining); !locked.ok())
+        {
+            emu_ef_release_waiter(ef, my_slot);
+            if (remaining == osal::NO_WAIT && locked == osal::error_code::would_block)
+            {
+                return osal::error_code::timeout;
+            }
+            return locked;
+        }
         if (consume_match())
         {
-            release_waiter(my_slot);
-            osal_mutex_unlock(&ef->guard);
+            emu_ef_release_waiter(ef, my_slot);
+            osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
             return osal::ok();
         }
 
@@ -353,11 +315,11 @@ static osal::result emu_ef_wait(emu_ef_obj* ef, osal::event_bits_t wait_bits, os
         my_slot->wake_pending.store(false, std::memory_order_release);
         if (consume_match())
         {
-            release_waiter(my_slot);
-            osal_mutex_unlock(&ef->guard);
+            emu_ef_release_waiter(ef, my_slot);
+            osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
             return osal::ok();
         }
-        osal_mutex_unlock(&ef->guard);
+        osal::detail::require_ownership(osal_mutex_unlock(&ef->guard));
 
         // Not matched — check deadline again on next iteration.
     }
@@ -374,14 +336,13 @@ osal::result osal_event_flags_create(osal::active_traits::event_flags_handle_t* 
         return osal::error_code::invalid_argument;
     }
 
-    auto* ef = emu_ef_acquire();
+    auto* ef = emu_ef_slots.acquire();
     if (!ef)
     {
         return osal::error_code::out_of_resources;
     }
 
     ef->bits.store(0U, std::memory_order_relaxed);
-    ef->waiter_count.store(0U, std::memory_order_relaxed);
     for (auto& active_word : ef->active_waiter_words)
     {
         active_word.store(0U, std::memory_order_relaxed);
@@ -397,7 +358,7 @@ osal::result osal_event_flags_create(osal::active_traits::event_flags_handle_t* 
     // Create the internal guard mutex (non-recursive).
     if (!osal_mutex_create(&ef->guard, false).ok())
     {
-        emu_ef_release(ef);
+        emu_ef_slots.release(ef);
         return osal::error_code::out_of_resources;
     }
 
@@ -409,10 +370,11 @@ osal::result osal_event_flags_create(osal::active_traits::event_flags_handle_t* 
             // Cleanup already-created semaphores.
             for (std::size_t j = 0U; j < i; ++j)
             {
-                osal_semaphore_destroy(&ef->waiters[j].sem);
+                osal::detail::report_unchecked_failure("creation rollback",
+                                                       osal_semaphore_destroy(&ef->waiters[j].sem));
             }
-            osal_mutex_destroy(&ef->guard);
-            emu_ef_release(ef);
+            osal::detail::report_unchecked_failure("creation rollback", osal_mutex_destroy(&ef->guard));
+            emu_ef_slots.release(ef);
             return osal::error_code::out_of_resources;
         }
     }
@@ -431,10 +393,22 @@ osal::result osal_event_flags_destroy(osal::active_traits::event_flags_handle_t*
 
     for (auto& w : ef->waiters)
     {
-        osal_semaphore_destroy(&w.sem);
+        if (w.sem.native)
+        {
+            if (const auto result = osal_semaphore_destroy(&w.sem); !result.ok())
+            {
+                return result;
+            }
+        }
     }
-    osal_mutex_destroy(&ef->guard);
-    emu_ef_release(ef);
+    if (ef->guard.native)
+    {
+        if (const auto result = osal_mutex_destroy(&ef->guard); !result.ok())
+        {
+            return result;
+        }
+    }
+    emu_ef_slots.release(ef);
     handle->native = nullptr;
     return osal::ok();
 }
@@ -448,11 +422,14 @@ osal::result osal_event_flags_set(osal::active_traits::event_flags_handle_t* han
         return osal::error_code::not_initialized;
     }
     auto* ef = static_cast<emu_ef_obj*>(handle->native);
-    osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
+    if (const auto locked = osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
     const osal::event_bits_t updated_bits = ef->bits.fetch_or(bits, std::memory_order_acq_rel) | bits;
-    emu_ef_wake_matching(ef, updated_bits);
-    osal_mutex_unlock(&ef->guard);
-    return osal::ok();
+    const auto               notified     = emu_ef_wake_matching_common(ef, updated_bits, false);
+    const auto               unlocked     = osal_mutex_unlock(&ef->guard);
+    return notified.ok() ? unlocked : notified;
 }
 
 osal::result osal_event_flags_clear(osal::active_traits::event_flags_handle_t* handle, osal::event_bits_t bits) noexcept
@@ -462,9 +439,12 @@ osal::result osal_event_flags_clear(osal::active_traits::event_flags_handle_t* h
         return osal::error_code::not_initialized;
     }
     auto* ef = static_cast<emu_ef_obj*>(handle->native);
-    osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER);
+    if (const auto locked = osal_mutex_lock(&ef->guard, osal::WAIT_FOREVER); !locked.ok())
+    {
+        return locked;
+    }
+    const emu_scoped_unlock release{ef->guard};
     (void)ef->bits.fetch_and(~bits, std::memory_order_acq_rel);
-    osal_mutex_unlock(&ef->guard);
     return osal::ok();
 }
 
@@ -515,6 +495,5 @@ osal::result osal_event_flags_set_isr(osal::active_traits::event_flags_handle_t*
     auto* ef = static_cast<emu_ef_obj*>(handle->native);
 
     const osal::event_bits_t updated_bits = ef->bits.fetch_or(bits, std::memory_order_acq_rel) | bits;
-    emu_ef_wake_matching_isr(ef, updated_bits);
-    return osal::ok();
+    return emu_ef_wake_matching_common(ef, updated_bits, true);
 }

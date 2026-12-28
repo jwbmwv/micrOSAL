@@ -124,6 +124,25 @@ struct bm_pool_guard
     bm_pool_guard& operator=(bm_pool_guard&&)      = delete;
 };
 
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M') && !defined(OSAL_BM_TEST_SELF_TICK)
+// Single-core Cortex-M lacks native 64-bit atomics. Mask the tick interrupt
+// across both words and restore the previous mask, including in ISR context.
+volatile std::uint64_t g_ticks{0U};
+
+inline std::uint64_t bm_ticks_now() noexcept
+{
+    const osal::irq_mask_guard guard{};
+    return g_ticks;
+}
+
+inline std::uint64_t bm_ticks_advance_one() noexcept
+{
+    const osal::irq_mask_guard guard{};
+    const auto                 next = g_ticks + 1U;
+    g_ticks                         = next;
+    return next;
+}
+#else
 std::atomic<std::uint64_t> g_ticks{0U};
 
 inline std::uint64_t bm_ticks_now() noexcept
@@ -134,6 +153,18 @@ inline std::uint64_t bm_ticks_now() noexcept
 inline std::uint64_t bm_ticks_advance_one() noexcept
 {
     return g_ticks.fetch_add(1U, std::memory_order_relaxed) + 1U;
+}
+
+#endif
+
+inline std::uint64_t bm_wait_start(osal::tick_t timeout) noexcept
+{
+    return timeout == osal::NO_WAIT || timeout == osal::WAIT_FOREVER ? 0U : bm_ticks_now();
+}
+
+inline bool bm_wait_expired(std::uint64_t start, osal::tick_t timeout) noexcept
+{
+    return timeout == osal::NO_WAIT || (timeout != osal::WAIT_FOREVER && bm_ticks_now() - start >= timeout);
 }
 
 #if defined(OSAL_BM_TEST_SELF_TICK)
@@ -356,18 +387,27 @@ extern "C"
 #endif
     }
 
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return bm_current >= 0 && h->native == &bm_tasks[bm_current];
+    }
+
     osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
         }
-        auto*               t        = static_cast<bm_task*>(handle->native);
-        const std::uint64_t deadline = bm_ticks_now() + static_cast<std::uint64_t>(timeout);
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
+        auto*      t     = static_cast<bm_task*>(handle->native);
+        const auto start = bm_wait_start(timeout);
         while ((t->flags & BM_TASK_FINISHED) == 0U)
         {
             osal_thread_yield();
-            if (timeout != osal::WAIT_FOREVER && bm_ticks_now() >= deadline)
+            if (bm_wait_expired(start, timeout))
             {
                 return osal::error_code::timeout;
             }
@@ -521,14 +561,13 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*               m = static_cast<bm_mutex*>(handle->native);
-        const std::uint64_t deadline =
-            (timeout == osal::WAIT_FOREVER) ? UINT64_MAX : bm_ticks_now() + static_cast<std::uint64_t>(timeout);
+        auto*      m     = static_cast<bm_mutex*>(handle->native);
+        const auto start = bm_wait_start(timeout);
         while (m->flag.test_and_set(std::memory_order_acquire))
         {
-            if (bm_ticks_now() >= deadline)
+            if (bm_wait_expired(start, timeout))
             {
-                return osal::error_code::timeout;
+                return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
             }
             bm_wait_yield();
         }
@@ -644,9 +683,8 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*               s = static_cast<bm_semaphore*>(handle->native);
-        const std::uint64_t deadline =
-            (timeout == osal::WAIT_FOREVER) ? UINT64_MAX : bm_ticks_now() + static_cast<std::uint64_t>(timeout);
+        auto*      s     = static_cast<bm_semaphore*>(handle->native);
+        const auto start = bm_wait_start(timeout);
         while (true)
         {
             unsigned c = s->count.load(std::memory_order_acquire);
@@ -663,7 +701,7 @@ extern "C"
                 {
                     return osal::error_code::would_block;
                 }
-                if (bm_ticks_now() >= deadline)
+                if (bm_wait_expired(start, timeout))
                 {
                     return osal::error_code::timeout;
                 }
@@ -738,9 +776,8 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*               q = static_cast<bm_queue*>(handle->native);
-        const std::uint64_t deadline =
-            (timeout == osal::WAIT_FOREVER) ? UINT64_MAX : bm_ticks_now() + static_cast<std::uint64_t>(timeout);
+        auto*      q     = static_cast<bm_queue*>(handle->native);
+        const auto start = bm_wait_start(timeout);
         while (true)
         {
             OSAL_BM_ENTER_CRITICAL();
@@ -753,9 +790,9 @@ extern "C"
                 return osal::ok();
             }
             OSAL_BM_EXIT_CRITICAL();
-            if (timeout == osal::NO_WAIT || bm_ticks_now() >= deadline)
+            if (bm_wait_expired(start, timeout))
             {
-                return osal::error_code::would_block;
+                return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
             }
             bm_wait_yield();
         }
@@ -773,9 +810,8 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        auto*               q = static_cast<bm_queue*>(handle->native);
-        const std::uint64_t deadline =
-            (timeout == osal::WAIT_FOREVER) ? UINT64_MAX : bm_ticks_now() + static_cast<std::uint64_t>(timeout);
+        auto*      q     = static_cast<bm_queue*>(handle->native);
+        const auto start = bm_wait_start(timeout);
         while (true)
         {
             OSAL_BM_ENTER_CRITICAL();
@@ -788,9 +824,9 @@ extern "C"
                 return osal::ok();
             }
             OSAL_BM_EXIT_CRITICAL();
-            if (timeout == osal::NO_WAIT || bm_ticks_now() >= deadline)
+            if (bm_wait_expired(start, timeout))
             {
-                return osal::error_code::timeout;
+                return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
             }
             bm_wait_yield();
         }

@@ -35,6 +35,7 @@
 
 #include "backends.hpp"
 #include "clock.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstddef>
@@ -105,14 +106,20 @@ public:
     /// @brief Destroys the lock if initialization succeeded.
     /// @details All readers and writers must have released the lock before its
     ///          lifetime ends.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~rwlock() noexcept
     {
-        if (valid_)
+        if (!close().ok())
         {
-            (void)osal_rwlock_destroy(&handle_);
-            valid_ = false;
+            detail::fatal("osal::rwlock destruction failed");
         }
     }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept { return detail::close_owned<osal_rwlock_destroy>(valid_, handle_); }
 
     /// @brief Copy construction is disabled; the backend handle has one owner.
     rwlock(const rwlock&) = delete;
@@ -172,17 +179,20 @@ public:
     // ---- RAII guards -------------------------------------------------------
 
     /// @brief RAII guard for read (shared) access.
-    /// @details Holds a reference to @p rw, attempts to acquire its read lock at
-    ///          construction, and attempts to release it at destruction. The
-    ///          lock must outlive the guard. Acquisition errors are not exposed.
+    /// @details The lock must outlive the guard. Mandatory acquisition and release
+    ///          failures invoke the synchronization recovery hook. Use explicit
+    ///          lock and unlock operations for caller-managed recovery.
     class read_guard
     {
     public:
         /// @brief Constructs the guard for the specified lock.
         /// @param[in,out] rw Lock to acquire and release.
-        explicit read_guard(rwlock& rw) noexcept : rw_(rw) { (void)rw_.read_lock(); }
-        /// @brief Attempts to release the read lock.
-        ~read_guard() noexcept { (void)rw_.read_unlock(); }
+        explicit read_guard(rwlock& rw) noexcept : rw_(rw)
+        {
+            detail::require_sync("rwlock read acquisition", [this]() noexcept { return rw_.read_lock(); });
+        }
+        /// @brief Releases the read lock exactly once.
+        ~read_guard() noexcept { detail::require_release("rwlock read release", rw_.read_unlock()); }
         /// @brief Copy construction is disabled to prevent duplicate unlocks.
         read_guard(const read_guard&) = delete;
         /// @brief Copy assignment is disabled to prevent duplicate unlocks.
@@ -197,17 +207,20 @@ public:
     };
 
     /// @brief RAII guard for write (exclusive) access.
-    /// @details Holds a reference to @p rw, attempts to acquire its write lock
-    ///          at construction, and attempts to release it at destruction.
-    ///          The lock must outlive the guard. Acquisition errors are not exposed.
+    /// @details The lock must outlive the guard. Mandatory acquisition and release
+    ///          failures invoke the synchronization recovery hook. Use explicit
+    ///          lock and unlock operations for caller-managed recovery.
     class write_guard
     {
     public:
         /// @brief Constructs the guard for the specified lock.
         /// @param[in,out] rw Lock to acquire and release.
-        explicit write_guard(rwlock& rw) noexcept : rw_(rw) { (void)rw_.write_lock(); }
-        /// @brief Attempts to release the write lock.
-        ~write_guard() noexcept { (void)rw_.write_unlock(); }
+        explicit write_guard(rwlock& rw) noexcept : rw_(rw)
+        {
+            detail::require_sync("rwlock write acquisition", [this]() noexcept { return rw_.write_lock(); });
+        }
+        /// @brief Releases the write lock exactly once.
+        ~write_guard() noexcept { detail::require_release("rwlock write release", rw_.write_unlock()); }
         /// @brief Copy construction is disabled to prevent duplicate unlocks.
         write_guard(const write_guard&) = delete;
         /// @brief Copy assignment is disabled to prevent duplicate unlocks.
@@ -223,8 +236,8 @@ public:
 
     // ---- query -------------------------------------------------------------
 
-    /// @brief Returns true if the rwlock was successfully created.
-    /// @return true if construction initialized the lock successfully.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
 private:

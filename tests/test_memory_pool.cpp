@@ -302,3 +302,32 @@ TEST_CASE("memory_pool: allocate_for unblocks when block is freed by another thr
         (void)pool.deallocate(blk);
     }
 }
+
+TEST_CASE("memory_pool: free-word hint revisits earlier words and excludes padding")
+{
+    alignas(16) std::uint64_t storage[97]{};
+    osal::memory_pool         pool{storage, sizeof(storage), sizeof(storage[0]), 97U};
+    REQUIRE(pool.valid());
+    void* blocks[97]{};
+    for (auto& block : blocks)
+    {
+        block = pool.allocate();
+        REQUIRE(block != nullptr);
+    }
+    CHECK(pool.allocate() == nullptr);
+    for (unsigned i : {96U, 63U, 32U, 0U})
+    {
+        REQUIRE(pool.deallocate(blocks[i]).ok());
+    }
+    CHECK(pool.available() == 4U);
+    for (unsigned i : {0U, 32U, 63U, 96U})
+    {
+        CHECK(pool.allocate() == blocks[i]);
+    }
+    CHECK(pool.allocate() == nullptr);
+    for (auto* block : blocks)
+    {
+        REQUIRE(pool.deallocate(block).ok());
+    }
+    CHECK(pool.available() == 97U);
+}

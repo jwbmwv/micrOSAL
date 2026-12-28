@@ -3,6 +3,21 @@
 MicrOSAL 1.0.0 defines the first stable API and ABI baseline. The version
 identifies the interface; it does not certify a particular device or RTOS.
 
+## Migrating to 2.0.0
+
+- Move NuttX work queue submissions out of interrupt handlers. The adapter
+  takes a mutex to track outstanding work. Check `has_isr_work_queue_submit`
+  before submitting from an ISR on any backend.
+- Use explicit read/write lock operations when callers need to handle errors.
+  The guards now require successful acquisition and release.
+- Call `close()` explicitly to handle cleanup errors on memory pools, event
+  flags, condition variables, barriers, read/write locks, stream buffers and
+  message buffers. After partial cleanup, keep storage alive and retry only
+  `close()`. A destructor that cannot complete cleanup calls `osal_on_fatal`.
+- Update package requests to `find_package(microsal 2.0.0 CONFIG REQUIRED)`
+  and rebuild the library and consumers together. The C++ link guard includes
+  the major version.
+
 ## API and ABI Policy
 
 - **Stable core:** the documented C++20 application interfaces in `include/osal/`,
@@ -15,7 +30,7 @@ identifies the interface; it does not certify a particular device or RTOS.
   [backend support](backend_support.md).
 - **Outside the guarantee:** `detail/`, `osal::detail`, native object internals,
   test-only helpers, and explicitly experimental interfaces. No application
-  API is designated experimental in 1.0. An advisory CI lane is not an API
+  API is designated experimental in 2.0. An advisory CI lane is not an API
   stability designation.
 - **Versioning:** `PATCH` fixes preserve the contract; `MINOR` releases may
   add compatible functionality. Removing or renaming public declarations,
@@ -25,7 +40,7 @@ identifies the interface; it does not certify a particular device or RTOS.
   remain available for the rest of the major series.
 - **C++ and C ABI:** binary compatibility applies only to the same target ABI,
   compiler and standard-library ABI, C++ language mode, backend/kernel configuration, and
-  ABI-affecting MicrOSAL options. Within that profile, 1.x releases preserve
+  ABI-affecting MicrOSAL options. Within that profile, 2.x releases preserve
   public C handle/configuration layouts, C++ public type layouts, and existing
   enum and error-code values. ABI-breaking changes require a new major version.
   The C++ link guards check the major version, backend, tick widths,
@@ -43,7 +58,7 @@ identifies the interface; it does not certify a particular device or RTOS.
 
 ## Release Criteria
 
-Do not tag 1.0.0 until each item has auditable evidence:
+Do not tag 2.0.0 until each item has auditable evidence:
 
 1. **Common conformance:** run the same portable-core contract tests on Linux,
    POSIX, FreeRTOS, and Zephyr. Backend-specific or unsupported behavior must
@@ -102,6 +117,71 @@ error and, if the hook returns, continues until the predicate is true.
 Unrecoverable destructor failures call `osal::detail::osal_on_fatal(reason)`.
 Its default implementation aborts, and the caller still aborts if an override
 returns. Integrators can use the hook to record fatal context.
+
+## Shared emulation recovery
+
+These guarantees apply when the selected backend uses the corresponding
+shared implementation. Native implementations can have different restrictions.
+
+- A failed event guard acquisition leaves the bits unchanged. A failed
+  notification after setting bits leaves those bits published. Other waiters
+  may already have consumed them. Repeat the set only if reposting is safe.
+  A waiter that cannot reacquire the guard retires its slot without consuming
+  bits. Finite waits include reacquisition in the original budget.
+- A nonblocking pool allocation acquires the guard before taking a permit.
+  Timed allocation retries a failed permit restoration once. After two failed
+  posts, the pool holds the permit in a separate atomic counter. Each
+  allocator checks that counter before sleeping. Even a `WAIT_FOREVER`
+  request waits at most `OSAL_EMULATED_MPOOL_MAX_PROBE_TICKS` per semaphore
+  call (16 ticks by default), so a blocked allocator
+  can recover the permit without another post. Finite waits share one budget
+  with guard acquisition. At expiry the last check is nonblocking. Scheduling
+  and competing allocators can still delay acquisition. A failed deallocation
+  post leaves the block with the caller.
+- Failed condition notifications leave unsignalled waiters eligible for a
+  later notification. A failed last-reader or writer broadcast preserves
+  lock ownership. Retry the unlock. A failed final barrier broadcast withdraws
+  that arrival and keeps the current generation open.
+- Once cancellation retires work covered by a flush, the worker queue must
+  notify its waiters. The shared emulation and pthread implementations use
+  the synchronization recovery policy below for completion and cancellation
+  broadcasts. They never replay cancelled callbacks to retry notification.
+  A failed pending-count query returns zero, which cannot establish quiescence.
+- Stream and message buffer transfers commit before notification. A full
+  binary wake semaphore coalesces notifications. Other post errors reach the
+  unchecked failure hook. Replaying an already committed send can duplicate
+  data. A failed receive wait returns zero and a failed send wait returns
+  the backend error.
+- Failed cleanup during construction reaches the unchecked failure hook.
+
+### Platform recovery for synchronization failures
+
+Mandatory condition variable relocks and worker waits, guard acquisitions
+and flush broadcasts retry once on `timeout`, `would_block` or
+`out_of_resources`. A failed unlock is never repeated because ownership may
+already have changed. An `owner_died` result also precludes a retry.
+
+When the implementation cannot safely continue, it calls
+`osal_on_sync_failure` with a static operation description and the backend
+error code. This includes failed internal releases in the C notification
+and delayed work adapters. A platform can supply a strong definition with
+this signature.
+
+```cpp
+extern "C" void osal_on_sync_failure(const char* operation, osal::error_code code) noexcept;
+```
+
+Transfer control to a supervisor that can isolate the affected subsystem
+or reset the device. The handler must not return to the failed operation.
+Other locks may still be held. Avoid taking locks or using the affected
+primitives from the handler. Stopping one task alone can strand its peers.
+
+With no override, or if the override returns, the existing fatal policy
+runs. On platforms without weak symbols or when building with
+`OSAL_CFG_CUSTOM_FAILURE_HOOKS=1`, define `OSAL_CUSTOM_SYNC_FAILURE_HOOK`
+while compiling MicrOSAL to omit just the default synchronization hook.
+The two existing custom failure hooks alone remain sufficient for the
+default behavior.
 
 ## Capability and header boundaries
 
@@ -354,9 +434,30 @@ Mutex, semaphore, queue, timer, work queue and thread wrappers expose
 is idempotent and preserves a valid handle on failure. Work shutdown and thread
 join/detach are cooperative lifecycle boundaries; destruction does not force
 thread termination or guarantee successful shutdown. Close/check results before
-destroying wrappers when backend lifecycle restrictions can apply. The
-fail-fast delayed-work and stop-callback destructors described above are
-intentional exceptions to best-effort destruction.
+destroying wrappers when backend lifecycle restrictions can apply.
+
+The C++ wrappers `memory_pool`, `event_flags`, `condvar`, `barrier`, `rwlock`,
+`stream_buffer` and `message_buffer` expose checked `close()` without adding
+data members or changing C handles. Quiesce all users and return any pool
+blocks before closing. An empty wrapper returns success. After a failure,
+`valid()` indicates retained ownership only. Some children can already be
+gone. Keep backing storage alive and retry only `close()`. If destruction
+still fails, these seven wrappers invoke `osal_on_fatal`. This changes the
+previous silent cleanup behavior. Applications that need to handle errors
+must call `close()` before scope exit. Delayed work and stop callbacks also
+have the fail-fast destructor policies described above.
+
+`rwlock::read_guard` and `rwlock::write_guard` require successful acquisition
+before the protected scope begins. They release exactly once. Mandatory
+failures follow the synchronization recovery policy. Use the explicit lock
+and unlock methods to handle returned errors locally.
+
+For pthread and shared emulated work queues, successful shutdown includes
+completion of all accepted, uncancelled callbacks and worker join. Quiesce
+producers and other queue users first. A failed join leaves the queue stopped
+and owned for retry. CMSIS-RTOS v1 and ChibiOS without wait-exit support
+reject work-queue creation with `not_supported`. See the
+[threading model](threading_model.md#joining-and-shutdown) for ownership rules.
 
 `mutex::checked_lock_guard` owns a lock only after successful acquisition or
 `owner_died`. A robust mutex returning `owner_died` is **already acquired**:
@@ -394,7 +495,7 @@ and SMP destruction after start return `not_supported` and retain ownership:
 `k_timer_stop` cannot fence a callback already dispatched on another CPU.
 `delayable_work::is_supported` requires timer support, reclamation after start
 and safe submission from the timer callback context. On unsupported profiles
-(including Zephyr SMP, ThreadX and PX5), the C++ helper stays invalid without
+(including Zephyr SMP and PX5), the C++ helper stays invalid without
 allocating a timer. Scheduling returns `not_initialized`, `close()` returns
 `not_supported`, and C helper creation returns `OSAL_NOT_SUPPORTED`.
 
@@ -439,7 +540,9 @@ the build exports the setting and the ABI guard rejects mismatches.
   own worker with `not_supported`; perform lifecycle operations from an
   independent task.
 - ThreadX, PX5, Micrium, and embOS queue peek returns `not_supported` without
-  removing a message. ThreadX/PX5 queues reserve 256 native words per slot and
+  removing a message. ThreadX/PX5 queues reserve 256 native words per slot by default.
+  The [queue pool limits](memory_measurements.md#threadx-and-px5-queue-storage)
+  can be reduced at build time. Queues
   accept at most 16 native words per item; configurations exceeding either
   bound fail explicitly.
 - embOS sets AND/OR event matching per object, so `wait_all` waits for any
@@ -460,7 +563,16 @@ the build exports the setting and the ABI guard rejects mismatches.
 - CMSIS-RTOS v1 queue count/free snapshots include in-flight send reservations.
 - ChibiOS priority changes support only the current thread; changing another
   thread's priority returns `not_supported`.
-- ThreadX, PX5, Micrium, ChibiOS, embOS, VxWorks, NuttX, CMSIS-RTOS v1 and v2
+- ThreadX requires kernel timer-thread dispatch. Each callback pins a unique
+  generation of its slot. A concurrent close returns `would_block` while the
+  callback runs. Retain ownership and retry after it returns. The adapter
+  retires a slot before its generation can wrap. Delayed dispatch from the
+  timer thread uses a nonblocking mutex attempt and can report `would_block`.
+- NuttX uses synchronous LPWORK cancellation before releasing a timer slot.
+  Stop or close during a running callback returns `would_block`. Stopped
+  timers support restart and period changes. Active period changes return
+  `not_supported`. Work queue submission requires task context.
+- PX5, Micrium, ChibiOS, embOS, VxWorks, CMSIS-RTOS v1 and v2
   timer destruction returns `not_supported` after **any start attempt**, even
   after stopping or callback completion. The handle and pool slot are retained
   permanently because callback quiescence has not been verified against those
@@ -470,7 +582,7 @@ the build exports the setting and the ABI guard rejects mismatches.
 - CMSIS-RTOS v1 join returns `not_supported` without terminating the thread or
   surrendering its handle. CMSIS-RTOS v2 lifecycle failures retain ownership.
 - Micrium period changes are supported only before the first timer start
-  attempt. ChibiOS, embOS, VxWorks and NuttX support stopped period changes,
+  attempt. ChibiOS, embOS and VxWorks support stopped period changes,
   reject active changes, and reject restart after the first start attempt.
   CMSIS-RTOS v1 rejects active period changes but stores stopped changes for a
   subsequent start. ThreadX, PX5, CMSIS-RTOS v2 and QNX support active changes

@@ -2,7 +2,7 @@
 
 **Micro Operating System Abstraction Layer** — a lightweight C++20
 interface to common RTOS primitives with seventeen selectable backends.
-See the [1.0.0 support matrix](docs/backend_support.md) for tested configurations
+See the [2.0.0 support matrix](docs/backend_support.md) for tested configurations
 and the [release contract](docs/RELEASE_CONTRACT.md) for stability guarantees.
 
 - Concepts and `consteval` helpers check the selected backend, capabilities
@@ -220,7 +220,7 @@ Install with `cmake --install build --prefix /path/to/prefix`. Set
 `MicrOSAL::OSAL`, the same target used with `add_subdirectory()`:
 
 ```cmake
-find_package(microsal 1.0.0 CONFIG REQUIRED)
+find_package(microsal 2.0.0 CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE MicrOSAL::OSAL)
 ```
 
@@ -287,11 +287,21 @@ Opt-in microbenchmarks compare uncontended OSAL operations with standard
 library counterparts:
 
 ```bash
-cmake -B build-bench -DOSAL_BACKEND=LINUX -DOSAL_BUILD_BENCHMARKS=ON
-cmake --build build-bench --target microsal_benchmarks --parallel
+cmake -B build-bench -DOSAL_BACKEND=LINUX -DOSAL_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bench --target microsal_benchmarks microsal_contention microsal_lifecycle --parallel
 ./build-bench/benchmarks/microsal_benchmarks
+./build-bench/benchmarks/microsal_contention
+./build-bench/benchmarks/microsal_lifecycle
 ```
 
+The contention benchmark reports throughput and p50, p95 and p99 latency.
+One, two, four and eight workers time 100,000 mutex acquisitions each. A producer and consumer
+then transfer 100,000 sequenced messages at each of two queue depths.
+Latency runs from before send to after receipt, including producer blocking
+and time in the queue. Each transfer has a two-second wait limit.
+The benchmark checks the final shared counter, message order and queue drain.
+
+See the [performance report](docs/performance.md) for measurements and regression checks.
 Record CPU, kernel, compiler, build type, diagnostics mode, and tick width
 alongside results. These hosted measurements are comparative samples, not
 embedded timing guarantees or target qualification.
@@ -400,6 +410,9 @@ for evidence required before publication.
 | [`docs/backend_integration.md`](docs/backend_integration.md) | How to port MicrOSAL to a new backend |
 | [`docs/RELEASE_CONTRACT.md`](docs/RELEASE_CONTRACT.md) | Public API/ABI policy and release criteria |
 | [`docs/backend_support.md`](docs/backend_support.md) | Backend support tiers and validation evidence |
+| [Timeout audit](docs/timeout_audit.md) | Backend wait budgets, polling and error differences |
+| [RAM measurements](docs/memory_measurements.md) | Hosted and Cortex-M4 wrapper, allocation and pool sizes |
+| [`docs/lifecycle_validation.md`](docs/lifecycle_validation.md) | Lifecycle guarantees, validation evidence and performance measurements |
 | [`docs/capability_matrix.md`](docs/capability_matrix.md) | Compile-time capabilities by backend |
 | [`docs/configuration.md`](docs/configuration.md) | Build options and resource limits |
 | [`docs/TestCoverage.md`](docs/TestCoverage.md) | Test suite inventory and coverage matrix |

@@ -21,6 +21,19 @@ static int bounded_sem_complete(posix_bounded_semaphore* s, int rc) noexcept
     return rc;
 }
 
+static osal::result bounded_sem_poll(posix_bounded_semaphore* s) noexcept
+{
+    if (bounded_sem_complete(s, sem_trywait(&s->sem)) == 0)
+    {
+        return osal::ok();
+    }
+    if (errno == EAGAIN)
+    {
+        return osal::error_code::would_block;
+    }
+    return errno == EINVAL ? osal::error_code::invalid_argument : osal::error_code::unknown;
+}
+
 static osal::result bounded_sem_post(posix_bounded_semaphore* s) noexcept
 {
     unsigned count = s->count.load(std::memory_order_acquire);

@@ -1846,10 +1846,35 @@ ZTEST(osal_condvar, test_wait_for_timeout)
     osal::condvar cv;
     zassert_true(m.valid(), NULL);
     zassert_true(cv.valid(), NULL);
-    m.lock();
+    zassert_true(m.checked_lock().ok(), NULL);
+    zassert_false(cv.wait_for(m, osal::milliseconds{0}), NULL);
+    zassert_true(m.checked_unlock().ok(), "poll must retain the mutex");
+    zassert_true(m.checked_lock().ok(), NULL);
     bool signalled = cv.wait_for(m, osal::milliseconds{30});
-    m.unlock();
+    zassert_true(m.checked_unlock().ok(), "expiry must restore mutex ownership");
     zassert_false(signalled, "wait_for should time out when nobody signals");
+
+    // An extra recursive acquisition also permits the unlock above, but
+    // leaves the mutex unavailable to a different thread.
+    struct probe
+    {
+        osal::mutex& mutex;
+        bool         acquired{};
+    } state{m};
+    osal::thread        worker;
+    osal::thread_config cfg{};
+    cfg.stack       = z_cv_wait_stack;
+    cfg.stack_bytes = K_THREAD_STACK_SIZEOF(z_cv_wait_stack);
+    cfg.arg         = &state;
+    cfg.entry       = [](void* arg)
+    {
+        auto&                           ctx = *static_cast<probe*>(arg);
+        osal::mutex::checked_lock_guard lock{ctx.mutex, osal::milliseconds{0}};
+        ctx.acquired = lock.owns_lock();
+    };
+    zassert_true(worker.create(cfg).ok(), NULL);
+    zassert_true(worker.join().ok(), NULL);
+    zassert_true(state.acquired, "expiry must restore exactly one lock level");
 }
 
 // =========================================================================

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -149,11 +150,32 @@ def generate() -> str:
     return "\n".join(lines)
 
 
+def check_declarations(matrix: str, compiler: str) -> None:
+    """Check fixed table cells against C++ inheritance and actual constant values."""
+    lines = ["#include <osal/capabilities.hpp>", "using namespace osal;"]
+    for row in matrix.splitlines():
+        if not row.startswith("| `"):
+            continue
+        key, *values = (cell.strip() for cell in row.strip("|").split("|"))
+        for backend, value in zip(BACKENDS, values, strict=True):
+            member = f"capabilities<backend_{backend}>::{key.strip('`')}"
+            expected = {"yes": "true", "no": "false", "64 B": "64U", "4 B": "4U",
+                        "unbounded": "std::numeric_limits<std::size_t>::max()"}.get(value)
+            if expected:
+                lines.append(f"static_assert({member} == {expected});")
+    subprocess.run([compiler, "-std=c++20", "-fsyntax-only", "-I", str(ROOT / "include"), "-x", "c++", "-"],
+                   input="\n".join(lines), text=True, check=True)
+    print(f"Compiled {len(lines) - 2} fixed capability assertions across {len(BACKENDS)} backends.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail if the generated reference is stale")
+    parser.add_argument("--compiler", help="also compile fixed capability assertions with this C++ compiler")
     args = parser.parse_args()
     generated = generate()
+    if args.compiler:
+        check_declarations(generated, args.compiler)
     if args.check:
         if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != generated:
             print(f"{OUTPUT.relative_to(ROOT)} is out of date; run python3 scripts/capability_matrix.py", file=sys.stderr)

@@ -1316,6 +1316,8 @@ typedef uint32_t osal_tick_t;
                                                       const osal_notification_config* cfg);
     /**
      * @brief Destroys an initialized notification helper.
+     * @details Serialize destruction with all users. After a child destroy error,
+     *          retain the handle and borrowed storage and retry only destruction.
      * @param[in,out] handle  Helper handle to destroy.
      * @return @c OSAL_OK on success, or a canonical invalid-argument, not-initialized, or backend error.
      */
@@ -1484,6 +1486,8 @@ typedef uint32_t osal_tick_t;
                                                         const osal_delayable_work_config* cfg);
     /**
      * @brief Destroys an idle delayable-work helper.
+     * @details Serialize destruction with all users. After a child destroy error,
+     *          retain the handle and borrowed storage and retry only destruction.
      * @param[in,out] handle  Helper handle to destroy.
      * @return @c OSAL_OK on success, @c OSAL_WOULD_BLOCK when armed, queued, running, or stopping,
      *         or a canonical argument/initialization/backend error.

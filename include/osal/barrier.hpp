@@ -22,6 +22,7 @@
 #pragma once
 
 #include "backends.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstdint>
@@ -86,16 +87,26 @@ public:
     /// @brief Destroys the barrier if initialization succeeded.
     /// @details All participating threads must have stopped using the barrier
     ///          before its lifetime ends.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~barrier() noexcept
+    {
+        if (!close().ok())
+        {
+            detail::fatal("osal::barrier destruction failed");
+        }
+    }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept
     {
         if constexpr (active_capabilities::has_barrier)
         {
-            if (valid_)
-            {
-                (void)osal_barrier_destroy(&handle_);
-                valid_ = false;
-            }
+            return detail::close_owned<osal_barrier_destroy>(valid_, handle_);
         }
+        return ok();
     }
 
     /// @brief Copy construction is disabled; the barrier handle has one owner.
@@ -128,8 +139,8 @@ public:
 
     // ---- query -------------------------------------------------------------
 
-    /// @brief Returns true if the barrier was successfully initialised.
-    /// @return true if construction created the backend barrier.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
 private:

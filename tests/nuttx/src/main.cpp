@@ -693,3 +693,103 @@ TEST_CASE("nuttx/memory_pool: try_allocate returns nullptr when empty")
     (void)pool.deallocate(a);
     (void)pool.deallocate(b);
 }
+
+TEST_CASE("nuttx/work_queue: recycle slots and drain on close")
+{
+    std::atomic<unsigned> calls{};
+    osal::work_queue      queue{nullptr, 0U, 1U, "reuse"};
+    REQUIRE(queue.valid());
+    for (unsigned i = 0; i < 40U; ++i)
+    {
+        REQUIRE(queue.submit([](void* arg) { ++*static_cast<std::atomic<unsigned>*>(arg); }, &calls).ok());
+        REQUIRE(queue.flush(osal::milliseconds{1000}).ok());
+    }
+    REQUIRE(queue.submit([](void* arg) { ++*static_cast<std::atomic<unsigned>*>(arg); }, &calls).ok());
+    REQUIRE(queue.shutdown().ok());
+    CHECK(calls.load() == 41U);
+}
+
+TEST_CASE("nuttx/work_queue: cancellation preserves an active callback")
+{
+    struct state
+    {
+        osal::semaphore       started{osal::semaphore_type::binary, 0U};
+        osal::semaphore       release{osal::semaphore_type::binary, 0U};
+        std::atomic<unsigned> calls{};
+    } ctx;
+    osal::work_queue queue{nullptr, 0U, 2U, "cancel"};
+    REQUIRE(queue.valid());
+    REQUIRE(queue
+                .submit(
+                    [](void* arg)
+                    {
+                        auto& s = *static_cast<state*>(arg);
+                        (void)s.started.checked_give();
+                        if (s.release.checked_take(osal::milliseconds{2000}).ok())
+                        {
+                            ++s.calls;
+                        }
+                    },
+                    &ctx)
+                .ok());
+    REQUIRE(ctx.started.checked_take(osal::milliseconds{1000}).ok());
+    REQUIRE(queue.submit([](void* arg) { ++*static_cast<std::atomic<unsigned>*>(arg); }, &ctx.calls).ok());
+    REQUIRE(queue.cancel_all().ok());
+    CHECK(queue.flush(osal::milliseconds{0}) == osal::error_code::timeout);
+    REQUIRE(ctx.release.checked_give().ok());
+    REQUIRE(queue.shutdown().ok());
+    CHECK(ctx.calls.load() == 1U);
+}
+
+TEST_CASE("nuttx/timer: restart and release beyond native capacity")
+{
+    static_assert(osal::timer::can_reclaim_after_start);
+    for (unsigned i = 0; i < 40U; ++i)
+    {
+        osal::timer timer{[](void*) {}, nullptr, osal::milliseconds{1000}, osal::timer_mode::periodic};
+        REQUIRE(timer.valid());
+        REQUIRE(timer.start().ok());
+        REQUIRE(timer.stop().ok());
+        REQUIRE(timer.start().ok());
+        REQUIRE(timer.close().ok());
+    }
+}
+
+TEST_CASE("nuttx/timer: delayed work runs on the shared worker")
+{
+    std::atomic<unsigned> calls{};
+    osal::work_queue      queue{nullptr, 0U, 2U, "delayed"};
+    osal::delayable_work  work{queue, [](void* arg) { ++*static_cast<std::atomic<unsigned>*>(arg); }, &calls};
+    REQUIRE(work.schedule(osal::milliseconds{30}).ok());
+    REQUIRE(work.flush(osal::milliseconds{1000}).ok());
+    CHECK(calls.load() == 1U);
+    REQUIRE(work.close().ok());
+    REQUIRE(queue.shutdown().ok());
+}
+
+TEST_CASE("nuttx/timer: in-flight callback keeps ownership until retry")
+{
+    struct state
+    {
+        osal::semaphore started{osal::semaphore_type::binary, 0U};
+        osal::semaphore release{osal::semaphore_type::binary, 0U};
+    } ctx;
+    osal::timer timer{[](void* arg)
+                      {
+                          auto& s = *static_cast<state*>(arg);
+                          (void)s.started.checked_give();
+                          (void)s.release.checked_take(osal::milliseconds{2000});
+                      },
+                      &ctx, osal::milliseconds{20}};
+    REQUIRE(timer.start().ok());
+    REQUIRE(ctx.started.checked_take(osal::milliseconds{1000}).ok());
+    CHECK(timer.close() == osal::error_code::would_block);
+    CHECK(timer.valid());
+    REQUIRE(ctx.release.checked_give().ok());
+    for (unsigned i = 0; i < 100U && timer.valid(); ++i)
+    {
+        osal::thread::sleep_for(osal::milliseconds{10});
+        (void)timer.close();
+    }
+    CHECK(!timer.valid());
+}

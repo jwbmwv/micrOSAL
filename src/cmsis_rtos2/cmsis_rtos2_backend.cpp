@@ -173,6 +173,15 @@ constexpr osPriority_t osal_to_cmsis2_priority(osal::priority_t p) noexcept
     return osPriorityRealtime7;
 }
 
+osal::result cmsis_wait_error(osStatus_t status) noexcept
+{
+    if (status == osErrorResource)
+    {
+        return osal::error_code::would_block;
+    }
+    return status == osErrorTimeout ? osal::error_code::timeout : osal::error_code::unknown;
+}
+
 constexpr uint32_t to_cmsis2_timeout(osal::tick_t t) noexcept
 {
     if (t == osal::WAIT_FOREVER)
@@ -270,11 +279,20 @@ extern "C"
         return osal::ok();
     }
 
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+        return osThreadGetId() == static_cast<cmsis2_thread_slot*>(h->native)->id;
+    }
+
     osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
     {
         if (handle == nullptr || handle->native == nullptr)
         {
             return osal::error_code::not_initialized;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
         }
         if (timeout != osal::WAIT_FOREVER)
         {
@@ -399,7 +417,10 @@ extern "C"
             return osal::ok();
         }
         auto* slot = static_cast<cmsis2_mutex_slot*>(handle->native);
-        osMutexDelete(slot->id);
+        if (osMutexDelete(slot->id) != osOK)
+        {
+            return osal::error_code::unknown;
+        }
         slot_release(cmsis2_mutexes, slot);
         handle->native = nullptr;
         return osal::ok();
@@ -417,11 +438,7 @@ extern "C"
         {
             return osal::ok();
         }
-        if (timeout_ticks == osal::NO_WAIT)
-        {
-            return osal::error_code::would_block;
-        }
-        return osal::error_code::timeout;
+        return cmsis_wait_error(s);
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept
@@ -471,7 +488,10 @@ extern "C"
             return osal::ok();
         }
         auto* slot = static_cast<cmsis2_sem_slot*>(handle->native);
-        osSemaphoreDelete(slot->id);
+        if (osSemaphoreDelete(slot->id) != osOK)
+        {
+            return osal::error_code::unknown;
+        }
         slot_release(cmsis2_sems, slot);
         handle->native = nullptr;
         return osal::ok();
@@ -506,7 +526,7 @@ extern "C"
         {
             return osal::ok();
         }
-        return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+        return cmsis_wait_error(s);
     }
 
     osal::result osal_semaphore_try_take(osal::active_traits::semaphore_handle_t* handle) noexcept
@@ -565,7 +585,7 @@ extern "C"
         {
             return osal::ok();
         }
-        return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+        return cmsis_wait_error(s);
     }
 
     osal::result osal_queue_send_isr(osal::active_traits::queue_handle_t* handle, const void* item) noexcept
@@ -586,7 +606,7 @@ extern "C"
         {
             return osal::ok();
         }
-        return (timeout_ticks == osal::NO_WAIT) ? osal::error_code::would_block : osal::error_code::timeout;
+        return cmsis_wait_error(s);
     }
 
     osal::result osal_queue_receive_isr(osal::active_traits::queue_handle_t* handle, void* item) noexcept
@@ -774,7 +794,10 @@ extern "C"
             return osal::ok();
         }
         auto* slot = static_cast<cmsis2_event_slot*>(handle->native);
-        osEventFlagsDelete(slot->id);
+        if (osEventFlagsDelete(slot->id) != osOK)
+        {
+            return osal::error_code::unknown;
+        }
         slot_release(cmsis2_events, slot);
         handle->native = nullptr;
         return osal::ok();
@@ -951,7 +974,10 @@ extern "C"
             return osal::ok();
         }
         auto* slot = static_cast<cmsis2_pool_slot*>(handle->native);
-        osMemoryPoolDelete(slot->id);
+        if (osMemoryPoolDelete(slot->id) != osOK)
+        {
+            return osal::error_code::unknown;
+        }
         slot_release(cmsis2_pools, slot);
         handle->native = nullptr;
         return osal::ok();

@@ -2,6 +2,17 @@
 
 This directory contains tools for analyzing and reporting micrOSAL memory usage and configuration.
 
+## Performance checks
+
+`performance_report.py` runs the Linux lifecycle and contention executables,
+checks measurement completeness and writes medians to JSON. The optional
+`--baseline` compares matching reports. Add `--enforce` on controlled runners.
+`measure_backend_size.sh --check` checks flash, static RAM and compiler stack
+frames on Cortex-M4. `measure_linked_size.sh --check` links a queue and event
+flag workload using GNU Arm Embedded and newlib-nano with and without LTO.
+It checks the entry point, unresolved symbols and linked flash and RAM budgets.
+See [examples and thresholds](../docs/performance.md).
+
 ## Memory Footprint Calculator
 
 `memory_footprint.py` estimates selected static RAM costs using assumed object

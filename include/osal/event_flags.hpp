@@ -19,6 +19,7 @@
 
 #include "backends.hpp"
 #include "clock.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstdint>
@@ -137,14 +138,20 @@ public:
     /// @brief Destroys the event-flag group if initialization succeeded.
     /// @details No concurrent operations or waiters may remain when the object
     ///          is destroyed.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~event_flags() noexcept
     {
-        if (valid_)
+        if (!close().ok())
         {
-            (void)osal_event_flags_destroy(&handle_);
-            valid_ = false;
+            detail::fatal("osal::event_flags destruction failed");
         }
     }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept { return detail::close_owned<osal_event_flags_destroy>(valid_, handle_); }
 
     /// @brief Copy construction is disabled; the backend handle has one owner.
     event_flags(const event_flags&) = delete;
@@ -230,8 +237,8 @@ public:
 
     // ---- query -------------------------------------------------------------
 
-    /// @brief Returns true if the group was successfully initialised.
-    /// @return true if construction initialized the group successfully.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
 private:

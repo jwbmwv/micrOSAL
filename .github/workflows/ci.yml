@@ -63,8 +63,10 @@ jobs:
         run: CLANGXX=clang++-18 CC=clang-18 ./scripts/check_public_headers.sh
       - name: Check backend conditionals
         run: ./scripts/check_no_backend_ifdefs.sh
+      - name: Check shared synchronization results
+        run: python3 scripts/check_emulated_sync.py
       - name: Check generated capability matrix
-        run: python3 scripts/capability_matrix.py --check
+        run: python3 scripts/capability_matrix.py --check --compiler c++
       - name: Check generated configuration reference
         run: python3 scripts/configuration_docs.py --check
       - name: Verify embedded portability baselines
@@ -133,6 +135,22 @@ jobs:
 
       - name: Run stress test
         run: ctest --test-dir build-stress --output-on-failure -L stress --timeout 60
+
+  performance:
+    name: Linux benchmark integrity and timing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build optimized probes
+        run: |
+          cmake -B build-perf -DOSAL_BACKEND=LINUX -DOSAL_BUILD_BENCHMARKS=ON -DOSAL_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-perf --parallel 2 --target microsal_contention microsal_lifecycle
+      - name: Record medians on the shared runner
+        run: python3 scripts/performance_report.py build-perf/benchmarks --runs 5 --output performance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-performance
+          path: performance.json
 
   cxx23-test:
     name: "Build & Test (C++23 expected APIs)"
@@ -266,6 +284,23 @@ jobs:
   # -------------------------------------------------------------------
   # Sanitiser run (ASan + UBSan on LINUX backend)
   # -------------------------------------------------------------------
+  thread-sanitizer:
+    name: "Clang ThreadSanitizer lifecycle and contention"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build-tsan -DOSAL_BACKEND=LINUX -DOSAL_BUILD_TESTS=ON -DOSAL_BUILD_STRESS_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" -DCMAKE_C_FLAGS="-fsanitize=thread"
+      - name: Build and test
+        run: |
+          cmake --build build-tsan -j2 --target test_resource_stress test_queue test_backend_conformance test_emulation_concurrency test_work_queue test_checked_lifecycle test_native_faults test_timer test_thread
+          ctest --test-dir build-tsan --output-on-failure --timeout 120 -R '^test_(resource_stress|queue|backend_conformance|emulation_concurrency|work_queue|checked_lifecycle|native_faults|timer|thread)$'
+
   sanitizers:
     name: "ASan + UBSan + alignment"
     runs-on: ubuntu-24.04
@@ -300,7 +335,14 @@ jobs:
   # environments that are not provisioned on GitHub-hosted runners.
   # -------------------------------------------------------------------
   threadx-test:
-    name: "ThreadX v6.4.2 (Linux/GNU SDK port)"
+    name: "ThreadX v6.4.2 ${{ matrix.profile }}"
+    strategy:
+      matrix:
+        include:
+          - profile: default
+            flags: ""
+          - profile: reduced
+            flags: "-DOSAL_TX_MAX_QUEUE_WORDS=64"
     runs-on: ubuntu-24.04
     needs: build-test
     steps:
@@ -308,7 +350,7 @@ jobs:
 
       - name: Configure pinned SDK and adapter tests
         run: |
-          cmake -S tests/threadx -B build-threadx \
+          cmake -S tests/threadx -B build-threadx -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" \
             -DCMAKE_BUILD_TYPE=Debug
 
       - name: Build
@@ -384,6 +426,11 @@ jobs:
       - name: Install ARM cross compiler
         run: sudo apt-get update && sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi
 
+      - name: Check bare-metal Cortex-M4 code and RAM budgets
+        run: bash scripts/measure_backend_size.sh --check
+      - name: Link Cortex-M4 workload with and without LTO
+        run: bash scripts/measure_linked_size.sh --check
+
       - name: Configure static Cortex-M4F build
         run: |
           cmake -S tests/freertos/arm_target -B build-freertos-arm \
@@ -446,6 +493,7 @@ jobs:
           CONFIG_TESTING_MICROSAL_TEST=y
           CONFIG_TESTING_MICROSAL_TEST_STACKSIZE=65536
           CONFIG_TESTING_MICROSAL_TEST_PRIORITY=100
+          CONFIG_SCHED_LPWORK=y
           CONFIG_CPP=y
           CONFIG_HAVE_CXX=y
           CONFIG_LIBCXXTOOLCHAIN=y
@@ -501,6 +549,12 @@ jobs:
           # ---- native_sim (Linux process, x86-64) ---------------------------
           - zephyr_version: "v3.7.0"
             zephyr_sdk_version: "0.16.8"
+            board: native_sim
+            runner: native
+            renode_version: ""
+          # Exercise the kernel that drops mutex ownership on condition expiry.
+          - zephyr_version: "v4.4.0"
+            zephyr_sdk_version: "1.0.1"
             board: native_sim
             runner: native
             renode_version: ""

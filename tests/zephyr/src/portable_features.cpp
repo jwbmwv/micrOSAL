@@ -20,6 +20,7 @@ static_assert(osal::active_capabilities::has_high_resolution == IS_ENABLED(CONFI
 ZTEST(osal_portable_features, test_queue_and_semaphore_contracts)
 {
     osal_test::verify_queue_and_semaphore_contracts(check_feature);
+    osal_test::verify_mutex_contention(check_feature, wake_stack, K_THREAD_STACK_SIZEOF(wake_stack));
 }
 
 ZTEST(osal_portable_features, test_notifications)

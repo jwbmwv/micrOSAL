@@ -47,6 +47,7 @@
 #include <osal/detail/atomic_compat.hpp>
 #include <algorithm>
 #include <cstring>
+#include "emulated_byte_ring.inl"
 #ifdef __cplusplus
 extern "C"
 {  // re-open for the function definitions below
@@ -68,116 +69,14 @@ extern "C"
     // Internal control object
     // ---------------------------------------------------------------------------
 
-    struct emu_sb_obj
+    struct emu_sb_obj : emu_byte_ring
     {
-        std::uint8_t* buf;        ///< Caller-supplied storage (capacity+1 bytes).
-        std::size_t   ring_size;  ///< = capacity + 1 (one sentinel slot).
-        std::size_t   capacity;   ///< = N (usable bytes).
-        std::size_t   trigger;    ///< Bytes-available threshold to wake consumer.
-
-        /// @brief Write index — producer-owned.  Range [0, ring_size).
-        std::atomic<std::size_t> head;
-        /// @brief Read index — consumer-owned.  Range [0, ring_size).
-        std::atomic<std::size_t> tail;
-
-        /// @brief Binary semaphore (max=1): given by producer; taken by consumer.
-        osal::active_traits::semaphore_handle_t data_sem;
-        /// @brief Binary semaphore (max=1): given by consumer; taken by producer.
-        osal::active_traits::semaphore_handle_t space_sem;
+        std::size_t trigger;
     };
 
     static_assert(OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE > 0U, "Stream buffer pool must not be empty.");
-    static emu_sb_obj       emu_sb_pool[OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE];
-    static std::atomic_bool emu_sb_used[OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE];
-
-    static emu_sb_obj* emu_sb_acquire() noexcept
-    {
-        for (std::size_t i = 0U; i < OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE; ++i)
-        {
-            if (!emu_sb_used[i].exchange(true, std::memory_order_acq_rel))
-            {
-                return &emu_sb_pool[i];
-            }
-        }
-        return nullptr;
-    }
-
-    static void emu_sb_release(emu_sb_obj* p) noexcept
-    {
-        for (std::size_t i = 0U; i < OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE; ++i)
-        {
-            if (&emu_sb_pool[i] == p)
-            {
-                emu_sb_used[i].store(false, std::memory_order_release);
-                return;
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------
-    // SPSC ring helpers  (identical acquire/release contract to ring_buffer.hpp)
-    // ---------------------------------------------------------------------------
-
-    // Note: Safe to call from consumer or observer thread.
-    static std::size_t sb_available(const emu_sb_obj* s) noexcept
-    {
-        const std::size_t h = s->head.load(std::memory_order_acquire);
-        const std::size_t t = s->tail.load(std::memory_order_acquire);
-        return (h >= t) ? (h - t) : (s->ring_size - t + h);
-    }
-
-    static std::size_t sb_free(const emu_sb_obj* s) noexcept
-    {
-        return s->capacity - sb_available(s);
-    }
-
-    // Precondition: sb_free(s) >= len.  Call only from the producer.
-    static void sb_write(emu_sb_obj* s, const std::uint8_t* data, std::size_t len) noexcept
-    {
-        std::size_t       h     = s->head.load(std::memory_order_relaxed);
-        const std::size_t first = std::min(len, s->ring_size - h);
-        std::memcpy(s->buf + h, data, first);
-        if (first < len)
-        {
-            std::memcpy(s->buf, data + first, len - first);
-        }
-        h = (h + len < s->ring_size) ? (h + len) : (h + len - s->ring_size);
-        s->head.store(h, std::memory_order_release);
-    }
-
-    // Precondition: sb_available(s) >= len.  Call only from the consumer.
-    static void sb_read(emu_sb_obj* s, std::uint8_t* buf, std::size_t len) noexcept
-    {
-        std::size_t       t     = s->tail.load(std::memory_order_relaxed);
-        const std::size_t first = std::min(len, s->ring_size - t);
-        std::memcpy(buf, s->buf + t, first);
-        if (first < len)
-        {
-            std::memcpy(buf + first, s->buf, len - first);
-        }
-        t = (t + len < s->ring_size) ? (t + len) : (t + len - s->ring_size);
-        s->tail.store(t, std::memory_order_release);
-    }
-
-    // Precondition: sb_available(s) >= len.  Call only from the consumer.
-    [[maybe_unused]] static void sb_skip(emu_sb_obj* s, std::size_t len) noexcept
-    {
-        std::size_t t = s->tail.load(std::memory_order_relaxed);
-        t             = (t + len < s->ring_size) ? (t + len) : (t + len - s->ring_size);
-        s->tail.store(t, std::memory_order_release);
-    }
-
-    // Precondition: sb_available(s) >= len.  Call only from the consumer.
-    [[maybe_unused]] static void sb_peek(const emu_sb_obj* s, std::uint8_t* buf, std::size_t len) noexcept
-    {
-        const std::size_t t     = s->tail.load(std::memory_order_relaxed);
-        const std::size_t first = std::min(len, s->ring_size - t);
-        std::memcpy(buf, s->buf + t, first);
-        if (first < len)
-        {
-            std::memcpy(buf + first, s->buf, len - first);
-        }
-    }
+    static emu_sb_obj                 emu_sb_pool[OSAL_EMULATED_STREAM_BUFFER_POOL_SIZE]{};
+    static emu_slot_pool<emu_sb_pool> emu_sb_slots;
 
     }  // anonymous namespace
 
@@ -196,34 +95,18 @@ extern "C"
             return osal::error_code::invalid_argument;
         }
 
-        emu_sb_obj* s = emu_sb_acquire();
+        emu_sb_obj* s = emu_sb_slots.acquire();
         if (!s)
         {
             return osal::error_code::out_of_resources;
         }
 
-        s->buf       = static_cast<std::uint8_t*>(buffer);
-        s->ring_size = capacity + 1U;
-        s->capacity  = capacity;
-        s->trigger   = (trigger_level == 0U) ? 1U : trigger_level;
-        s->head.store(0U, std::memory_order_relaxed);
-        s->tail.store(0U, std::memory_order_relaxed);
-
-        // Binary semaphores — max_count = 1, both start empty.
-        const auto data_status = osal_semaphore_create(&s->data_sem, 0U, 1U);
-        if (!data_status.ok())
+        if (const auto status = s->initialize(buffer, capacity); !status.ok())
         {
-            emu_sb_release(s);
-            return data_status;
+            emu_sb_slots.release(s);
+            return status;
         }
-        const auto space_status = osal_semaphore_create(&s->space_sem, 0U, 1U);
-        if (!space_status.ok())
-        {
-            (void)osal_semaphore_destroy(&s->data_sem);
-            emu_sb_release(s);
-            return space_status;
-        }
-
+        s->trigger     = trigger_level == 0U ? 1U : trigger_level;
         handle->native = s;
         return osal::ok();
     }
@@ -235,9 +118,11 @@ extern "C"
             return osal::error_code::not_initialized;
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
-        (void)osal_semaphore_destroy(&s->data_sem);
-        (void)osal_semaphore_destroy(&s->space_sem);
-        emu_sb_release(s);
+        if (const auto status = s->close(); !status.ok())
+        {
+            return status;
+        }
+        emu_sb_slots.release(s);
         handle->native = nullptr;
         return osal::ok();
     }
@@ -258,36 +143,33 @@ extern "C"
             return osal::error_code::invalid_argument;
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
-        if (len > s->capacity)
+        if (len > s->capacity())
         {
             return osal::error_code::invalid_argument;
         }
 
-        const osal::tick_t start = timeout_ticks == osal::NO_WAIT ? 0U : osal_clock_ticks();
+        const emu_deadline deadline{timeout_ticks};
 
         while (true)
         {
-            if (sb_free(s) >= len)
+            if (s->free_space() >= len)
             {
-                sb_write(s, static_cast<const std::uint8_t*>(data), len);
-                (void)osal_semaphore_give(&s->data_sem);  // wake consumer; idempotent if binary
+                s->write(static_cast<const std::uint8_t*>(data), len);
+                osal::detail::check_buffer_wake(
+                    osal_semaphore_give(&s->data_sem));  // wake consumer; idempotent if binary
                 return osal::ok();
             }
 
-            if (timeout_ticks == osal::NO_WAIT)
+            const auto remaining = deadline.remaining();
+            if (remaining == osal::NO_WAIT)
             {
                 return osal::error_code::timeout;
             }
 
-            const osal::tick_t elapsed = osal_clock_ticks() - start;  // wrap-safe
-            if (timeout_ticks != osal::WAIT_FOREVER && elapsed >= timeout_ticks)
+            if (const auto waited = osal_semaphore_take(&s->space_sem, remaining); !waited.ok())
             {
-                return osal::error_code::timeout;
+                return waited;
             }
-            const osal::tick_t remaining =
-                (timeout_ticks == osal::WAIT_FOREVER) ? osal::WAIT_FOREVER : (timeout_ticks - elapsed);
-
-            (void)osal_semaphore_take(&s->space_sem, remaining);
         }
     }
 
@@ -303,17 +185,17 @@ extern "C"
             return osal::error_code::invalid_argument;
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
-        if (len > s->capacity)
+        if (len > s->capacity())
         {
             return osal::error_code::invalid_argument;
         }
-        if (sb_free(s) < len)
+        if (s->free_space() < len)
         {
             return osal::error_code::timeout;
         }
 
-        sb_write(s, static_cast<const std::uint8_t*>(data), len);
-        (void)osal_semaphore_give_isr(&s->data_sem);
+        s->write(static_cast<const std::uint8_t*>(data), len);
+        osal::detail::check_buffer_wake(osal_semaphore_give_isr(&s->data_sem));
         return osal::ok();
     }
 
@@ -330,33 +212,30 @@ extern "C"
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
 
-        const osal::tick_t start = timeout_ticks == osal::NO_WAIT ? 0U : osal_clock_ticks();
+        const emu_deadline deadline{timeout_ticks};
 
         while (true)
         {
-            const std::size_t avail = sb_available(s);
+            const std::size_t avail = s->available();
             if (avail >= s->trigger)
             {
                 const std::size_t n = std::min(avail, max_len);
-                sb_read(s, static_cast<std::uint8_t*>(buf), n);
-                (void)osal_semaphore_give(&s->space_sem);  // wake producer; idempotent if binary
+                s->read(static_cast<std::uint8_t*>(buf), n);
+                osal::detail::check_buffer_wake(
+                    osal_semaphore_give(&s->space_sem));  // wake producer; idempotent if binary
                 return n;
             }
 
-            if (timeout_ticks == osal::NO_WAIT)
+            const auto remaining = deadline.remaining();
+            if (remaining == osal::NO_WAIT)
             {
                 return 0U;
             }
 
-            const osal::tick_t elapsed = osal_clock_ticks() - start;  // wrap-safe
-            if (timeout_ticks != osal::WAIT_FOREVER && elapsed >= timeout_ticks)
+            if (const auto waited = osal_semaphore_take(&s->data_sem, remaining); !waited.ok())
             {
                 return 0U;
             }
-            const osal::tick_t remaining =
-                (timeout_ticks == osal::WAIT_FOREVER) ? osal::WAIT_FOREVER : (timeout_ticks - elapsed);
-
-            (void)osal_semaphore_take(&s->data_sem, remaining);
         }
     }
 
@@ -369,15 +248,15 @@ extern "C"
         }
         auto* s = static_cast<emu_sb_obj*>(handle->native);
 
-        const std::size_t avail = sb_available(s);
+        const std::size_t avail = s->available();
         if (avail < s->trigger)
         {
             return 0U;
         }
 
         const std::size_t n = std::min(avail, max_len);
-        sb_read(s, static_cast<std::uint8_t*>(buf), n);
-        (void)osal_semaphore_give_isr(&s->space_sem);
+        s->read(static_cast<std::uint8_t*>(buf), n);
+        osal::detail::check_buffer_wake(osal_semaphore_give_isr(&s->space_sem));
         return n;
     }
 
@@ -391,7 +270,7 @@ extern "C"
         {
             return 0U;
         }
-        return sb_available(static_cast<const emu_sb_obj*>(handle->native));
+        return static_cast<const emu_sb_obj*>(handle->native)->available();
     }
 
     std::size_t osal_stream_buffer_free_space(const osal::active_traits::stream_buffer_handle_t* handle) noexcept
@@ -400,7 +279,7 @@ extern "C"
         {
             return 0U;
         }
-        return sb_free(static_cast<const emu_sb_obj*>(handle->native));
+        return static_cast<const emu_sb_obj*>(handle->native)->free_space();
     }
 
     // ---------------------------------------------------------------------------

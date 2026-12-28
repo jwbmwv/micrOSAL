@@ -37,7 +37,13 @@
 #define OSAL_PX5_MAX_THREADS 8
 #define OSAL_PX5_MAX_MUTEXES 16
 #define OSAL_PX5_MAX_SEMS 16
+#ifndef OSAL_PX5_MAX_QUEUES
 #define OSAL_PX5_MAX_QUEUES 8
+#endif
+#ifndef OSAL_PX5_MAX_QUEUE_WORDS
+#define OSAL_PX5_MAX_QUEUE_WORDS 256
+#endif
+static_assert(OSAL_PX5_MAX_QUEUE_WORDS > 0 && OSAL_PX5_MAX_QUEUE_WORDS <= 256 && OSAL_PX5_MAX_QUEUES > 0);
 #define OSAL_PX5_MAX_TIMERS 8
 #define OSAL_PX5_MAX_EVTGRPS 8
 #define OSAL_PX5_MAX_WAITSETS 4
@@ -45,8 +51,21 @@
 namespace
 {
 
-TX_THREAD             px5_threads[OSAL_PX5_MAX_THREADS];
-std::atomic<bool>     px5_thread_used[OSAL_PX5_MAX_THREADS];
+TX_THREAD         px5_threads[OSAL_PX5_MAX_THREADS];
+std::atomic<bool> px5_thread_used[OSAL_PX5_MAX_THREADS];
+struct px5_thread_ctx
+{
+    void (*entry)(void*);
+    void* arg;
+};
+px5_thread_ctx px5_entries[OSAL_PX5_MAX_THREADS];
+
+void px5_run(ULONG index)
+{
+    const auto& ctx = px5_entries[index];
+    ctx.entry(ctx.arg);
+}
+
 TX_MUTEX              px5_mutexes[OSAL_PX5_MAX_MUTEXES];
 std::atomic<bool>     px5_mutex_used[OSAL_PX5_MAX_MUTEXES];
 TX_SEMAPHORE          px5_sems[OSAL_PX5_MAX_SEMS];
@@ -56,7 +75,7 @@ std::atomic<unsigned> px5_sem_count[OSAL_PX5_MAX_SEMS];
 static_assert(std::atomic<unsigned>::is_always_lock_free);
 TX_QUEUE             px5_queues[OSAL_PX5_MAX_QUEUES];
 std::atomic<bool>    px5_queue_used[OSAL_PX5_MAX_QUEUES];
-ULONG                px5_queue_storage[OSAL_PX5_MAX_QUEUES][256];
+ULONG                px5_queue_storage[OSAL_PX5_MAX_QUEUES][OSAL_PX5_MAX_QUEUE_WORDS];
 std::size_t          px5_queue_item_size[OSAL_PX5_MAX_QUEUES];
 TX_TIMER             px5_timers[OSAL_PX5_MAX_TIMERS];
 std::atomic<bool>    px5_timer_used[OSAL_PX5_MAX_TIMERS];
@@ -192,11 +211,11 @@ extern "C"
         {
             return osal::error_code::out_of_resources;
         }
-        const UINT prio = osal_to_px5_priority(priority);
-        const UINT rc   = tx_thread_create(t, const_cast<CHAR*>(name != nullptr ? name : "osal"),
-                                           reinterpret_cast<void (*)(ULONG)>(reinterpret_cast<void*>(entry)),
-                                           reinterpret_cast<ULONG>(arg), stack, static_cast<ULONG>(stack_bytes), prio,
-                                           prio, TX_NO_TIME_SLICE, TX_AUTO_START);
+        const auto index   = static_cast<ULONG>(t - px5_threads);
+        px5_entries[index] = {entry, arg};
+        const UINT prio    = osal_to_px5_priority(priority);
+        const UINT rc = tx_thread_create(t, const_cast<CHAR*>(name != nullptr ? name : "osal"), px5_run, index, stack,
+                                         static_cast<ULONG>(stack_bytes), prio, prio, TX_NO_TIME_SLICE, TX_AUTO_START);
         if (rc != TX_SUCCESS)
         {
             pool_release(px5_threads, px5_thread_used, t);
@@ -206,14 +225,45 @@ extern "C"
         return osal::ok();
     }
 
-    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t) noexcept
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
     {
-        if (handle == nullptr || handle->native == nullptr)
+        return tx_thread_identify() == PX5_THREAD_PTR(h);
+    }
+
+    osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout) noexcept
+    {
+        if (!handle || !handle->native)
         {
             return osal::error_code::not_initialized;
         }
-        if (tx_thread_terminate(PX5_THREAD_PTR(handle)) != TX_SUCCESS ||
-            tx_thread_delete(PX5_THREAD_PTR(handle)) != TX_SUCCESS)
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
+        }
+        TX_THREAD* t = PX5_THREAD_PTR(handle);
+        if (timeout != osal::WAIT_FOREVER)
+        {
+            return osal::error_code::not_supported;
+        }
+        // Sleep between observations so lower-priority workers can finish.
+        for (;;)
+        {
+            UINT state{};
+            if (tx_thread_info_get(t, nullptr, &state, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) !=
+                TX_SUCCESS)
+            {
+                return osal::error_code::unknown;
+            }
+            if (state == TX_COMPLETED)
+            {
+                break;
+            }
+            if (state == TX_TERMINATED || tx_thread_sleep(1U) != TX_SUCCESS)
+            {
+                return osal::error_code::unknown;
+            }
+        }
+        if (tx_thread_delete(t) != TX_SUCCESS)
         {
             return osal::error_code::unknown;
         }
@@ -297,7 +347,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_mutex_delete(PX5_MUTEX_PTR(handle));
+        if (tx_mutex_delete(PX5_MUTEX_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(px5_mutexes, px5_mutex_used, PX5_MUTEX_PTR(handle));
         handle->native = nullptr;
         return osal::ok();
@@ -314,9 +367,9 @@ extern "C"
         {
             return osal::ok();
         }
-        if (rc == TX_NOT_AVAILABLE || rc == TX_WAIT_ABORTED)
+        if (rc == TX_NOT_AVAILABLE)
         {
-            return osal::error_code::timeout;
+            return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
         }
         return osal::error_code::unknown;
     }
@@ -422,9 +475,12 @@ extern "C"
         {
             return osal::error_code::not_initialized;
         }
-        if (tx_semaphore_get(PX5_SEM_PTR(handle), to_px5_ticks(timeout)) != TX_SUCCESS)
+        const UINT rc = tx_semaphore_get(PX5_SEM_PTR(handle), to_px5_ticks(timeout));
+        if (rc != TX_SUCCESS)
         {
-            return osal::error_code::timeout;
+            return rc == TX_NO_INSTANCE
+                       ? (timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout)
+                       : osal::error_code::unknown;
         }
         px5_sem_count[PX5_SEM_PTR(handle) - px5_sems].fetch_sub(1U, std::memory_order_relaxed);
         return osal::ok();
@@ -451,7 +507,7 @@ extern "C"
             return osal::error_code::not_supported;
         }
         const UINT words = static_cast<UINT>((item_sz + sizeof(ULONG) - 1U) / sizeof(ULONG));
-        if (cap > 256U / words)
+        if (cap > OSAL_PX5_MAX_QUEUE_WORDS / words)
         {
             return osal::error_code::out_of_resources;
         }
@@ -478,7 +534,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_queue_delete(PX5_QUEUE_PTR(handle));
+        if (tx_queue_delete(PX5_QUEUE_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(px5_queues, px5_queue_used, PX5_QUEUE_PTR(handle));
         handle->native = nullptr;
         return osal::ok();
@@ -497,9 +556,12 @@ extern "C"
         }
         ULONG message[16]{};
         std::memcpy(message, item, px5_queue_item_size[PX5_QUEUE_PTR(handle) - px5_queues]);
-        return (tx_queue_send(PX5_QUEUE_PTR(handle), message, to_px5_ticks(timeout)) == TX_SUCCESS)
-                   ? osal::ok()
-                   : osal::error_code::timeout;
+        const UINT rc = tx_queue_send(PX5_QUEUE_PTR(handle), message, to_px5_ticks(timeout));
+        if (rc == TX_QUEUE_FULL)
+        {
+            return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        return rc == TX_SUCCESS ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_queue_send_isr(osal::active_traits::queue_handle_t* handle, const void* item) noexcept
@@ -524,7 +586,11 @@ extern "C"
         {
             std::memcpy(item, message, px5_queue_item_size[PX5_QUEUE_PTR(handle) - px5_queues]);
         }
-        return (rc == TX_SUCCESS) ? osal::ok() : osal::error_code::timeout;
+        if (rc == TX_QUEUE_EMPTY)
+        {
+            return timeout == osal::NO_WAIT ? osal::error_code::would_block : osal::error_code::timeout;
+        }
+        return rc == TX_SUCCESS ? osal::ok() : osal::error_code::unknown;
     }
 
     osal::result osal_queue_receive_isr(osal::active_traits::queue_handle_t* handle, void* item) noexcept
@@ -752,7 +818,10 @@ extern "C"
         {
             return osal::ok();
         }
-        tx_event_flags_delete(PX5_EVT_PTR(handle));
+        if (tx_event_flags_delete(PX5_EVT_PTR(handle)) != TX_SUCCESS)
+        {
+            return osal::error_code::unknown;
+        }
         pool_release(px5_evtgrps, px5_evtgrp_used, PX5_EVT_PTR(handle));
         handle->native = nullptr;
         return osal::ok();

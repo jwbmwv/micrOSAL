@@ -418,7 +418,10 @@ extern "C"
             return osal::ok();
         }
         auto* slot = static_cast<cmsis1_mutex_slot*>(handle->native);
-        osMutexDelete(slot->id);
+        if (osMutexDelete(slot->id) != osOK)
+        {
+            return osal::error_code::unknown;
+        }
         slot_release(cmsis1_mutexes, slot);
         handle->native = nullptr;
         return osal::ok();
@@ -901,6 +904,7 @@ extern "C"
     // Work queue (emulated — OSAL thread + mutex + semaphore + ring buffer)
     // ---------------------------------------------------------------------------
 
+#define OSAL_WQ_NO_JOIN
 #include "../common/emulated_work_queue.inl"
 
     // ---------------------------------------------------------------------------

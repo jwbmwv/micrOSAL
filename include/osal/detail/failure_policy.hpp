@@ -41,4 +41,66 @@ inline void report_unchecked_failure(const char* operation, result status) noexc
     std::abort();
 }
 
+/// @brief Transfer control to platform recovery after an internal synchronization failure.
+/// @param[in] operation Failed operation. The affected subsystem must be isolated before restart.
+/// @param[in] code      Backend status that prevented safe continuation.
+/// @details A platform override must not return. Returning invokes the fatal policy.
+extern "C" void osal_on_sync_failure(const char* operation, error_code code) noexcept;
+
+[[noreturn]] void sync_failure(const char* operation, error_code code) noexcept;
+
+// A partially destroyed composite still owns its remaining children.
+template<auto Destroy, typename Handle>
+[[nodiscard]] inline result close_owned(bool& owned, Handle& handle) noexcept
+{
+    if (!owned)
+    {
+        return ok();
+    }
+    const auto status = Destroy(&handle);
+    if (status.ok())
+    {
+        owned = false;
+    }
+    return status;
+}
+
+inline void require_release(const char* operation, result status) noexcept
+{
+    if (!status.ok())
+    {
+        sync_failure(operation, status.code());
+    }
+}
+
+inline void require_ownership(result status) noexcept
+{
+    require_release("internal mutex release", status);
+}
+
+// Only for mandatory blocking acquisitions and idempotent broadcasts.
+// Never replay an unlock or repeat an acquisition that returned owner_died.
+template<typename Operation>
+inline void require_sync(const char* name, Operation operation) noexcept
+{
+    auto status = operation();
+    if (status == error_code::timeout || status == error_code::would_block || status == error_code::out_of_resources)
+    {
+        status = operation();
+    }
+    if (!status.ok())
+    {
+        sync_failure(name, status.code());
+    }
+}
+
+// Binary buffer notifications coalesce. The data transfer already committed.
+inline void check_buffer_wake(result status) noexcept
+{
+    if (status != error_code::overflow)
+    {
+        report_unchecked_failure("buffer wake", status);
+    }
+}
+
 }  // namespace osal::detail

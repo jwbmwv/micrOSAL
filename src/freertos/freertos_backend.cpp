@@ -607,12 +607,26 @@ extern "C"
 
     // Waits for entry completion, then synchronously deletes the parked native
     // task before releasing its context and caller-owned static stack storage.
+    static bool worker_is_current(osal::active_traits::thread_handle_t* h) noexcept
+    {
+#if INCLUDE_xTaskGetCurrentTaskHandle == 1
+        return xTaskGetCurrentTaskHandle() == fr_task_from_handle(h);
+#else
+        (void)h;
+        return false;
+#endif
+    }
+
     osal::result osal_thread_join(osal::active_traits::thread_handle_t* handle, osal::tick_t timeout_ticks) noexcept
     {
         auto* ctx = fr_thread_ctx_from_handle(handle);
         if (ctx == nullptr || ctx->detached.load(std::memory_order_acquire))
         {
             return osal::error_code::not_initialized;
+        }
+        if (worker_is_current(handle))
+        {
+            return osal::error_code::not_supported;
         }
 
         if (xSemaphoreTake(ctx->done_sem, to_freertos_ticks(timeout_ticks)) != pdTRUE)
@@ -893,7 +907,7 @@ extern "C"
         const auto*      ctx = static_cast<fr_mutex_ctx*>(handle->native);
         const BaseType_t rc  = ctx->recursive ? xSemaphoreTakeRecursive(ctx->sem, to_freertos_ticks(timeout_ticks))
                                               : xSemaphoreTake(ctx->sem, to_freertos_ticks(timeout_ticks));
-        return (rc == pdTRUE) ? osal::ok() : osal::error_code::timeout;
+        return wait_result(rc, timeout_ticks);
     }
 
     osal::result osal_mutex_try_lock(osal::active_traits::mutex_handle_t* handle) noexcept

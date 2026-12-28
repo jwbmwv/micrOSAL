@@ -34,6 +34,7 @@
 #include "backends.hpp"
 #include "clock.hpp"
 #include "detail/cpp_compat.hpp"
+#include "detail/failure_policy.hpp"
 #include "error.hpp"
 #include "types.hpp"
 #include <cstddef>
@@ -165,14 +166,20 @@ public:
     /// @brief Destroys the pool if it was initialized.
     /// @details No allocated blocks may still be in use, and no concurrent
     ///          operations may remain; backing storage remains caller-owned.
+    /// @warning Cleanup failure invokes the fatal hook. Call close() first to handle errors.
     ~memory_pool() noexcept
     {
-        if (valid_)
+        if (!close().ok())
         {
-            (void)osal_memory_pool_destroy(&handle_);
-            valid_ = false;
+            detail::fatal("osal::memory_pool destruction failed");
         }
     }
+
+    /// @brief Releases the owned resources in thread context.
+    /// @details Quiesce all users first. Return all blocks before closing.
+    ///          On failure keep the object and its storage alive and retry only close().
+    /// @return Success if closed or already empty, otherwise the backend error.
+    [[nodiscard]] result close() noexcept { return detail::close_owned<osal_memory_pool_destroy>(valid_, handle_); }
 
     /// @brief Copy construction is disabled; the pool and backing storage have one owner.
     memory_pool(const memory_pool&) = delete;
@@ -238,8 +245,8 @@ public:
     /// @return Configured block size.
     [[nodiscard]] std::size_t block_size() const noexcept { return block_size_; }
 
-    /// @brief Returns true if the pool was successfully created.
-    /// @return true if construction initialized the pool successfully.
+    /// @brief Reports ownership, including partially closed resources.
+    /// @return True after successful initialization until close() succeeds.
     [[nodiscard]] bool valid() const noexcept { return valid_; }
 
 private:
