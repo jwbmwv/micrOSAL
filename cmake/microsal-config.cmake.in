@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 James Baldwin
+# SPDX-License-Identifier: Apache-2.0
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+if(NOT TARGET micro::core)
+    find_dependency(microUtil 1.0.0 CONFIG)
+endif()
+if(@MICROSAL_NEEDS_THREADS@)
+    find_dependency(Threads)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/microsal-targets.cmake")
+
+# Installed alias for the canonical MicrOSAL::OSAL target.
+if(NOT TARGET MicrOSAL::microsal)
+    add_library(MicrOSAL::microsal INTERFACE IMPORTED)
+    set_target_properties(MicrOSAL::microsal PROPERTIES
+        INTERFACE_LINK_LIBRARIES MicrOSAL::OSAL)
+endif()
+if(NOT TARGET microsal::microsal)
+    add_library(microsal::microsal INTERFACE IMPORTED)
+    target_link_libraries(microsal::microsal INTERFACE MicrOSAL::OSAL)
+endif()
+check_required_components(microsal)

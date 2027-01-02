@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 James Baldwin
+# SPDX-License-Identifier: Apache-2.0
+
+name: Set up microUtil
+description: Install the header-only microUtil core for CMake and direct compiler checks
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v6
+      with:
+        repository: jwbmwv/microUtil
+        ref: main
+        path: .ci-deps/microUtil
+        persist-credentials: false
+    - shell: bash
+      run: |
+        prefix="$RUNNER_TEMP/microutil"
+        cmake -S "$GITHUB_WORKSPACE/.ci-deps/microUtil" -B "$RUNNER_TEMP/microutil-build" \
+          -DMICROUTIL_BUILD_TESTS=OFF -DMICROUTIL_WITH_ETL=OFF -DMICROUTIL_WITH_MDSPAN=OFF
+        cmake --install "$RUNNER_TEMP/microutil-build" --prefix "$prefix"
+        echo "CMAKE_PREFIX_PATH=$prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+        echo "CPLUS_INCLUDE_PATH=$prefix/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}" >> "$GITHUB_ENV"

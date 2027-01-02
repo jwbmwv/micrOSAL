@@ -1,0 +1,368 @@
+// SPDX-FileCopyrightText: 2026 James Baldwin
+// SPDX-License-Identifier: Apache-2.0
+
+/// @file osal_signal_backend_generic.hpp
+/// @brief Generic micrOSAL topic backend (LCD implementation)
+/// @details Provides the microsal::osal_signal specialisation for
+///          microsal::bus_backend_generic.
+///
+///          Implementation uses only micrOSAL primitives:
+///          - Per-subscriber queue: backed by osal_queue_create / osal_queue_receive
+///            (avoids the ms-to-tick conversion in microsal::queue::receive_for by
+///             calling the C ABI directly with microsal::tick_t).
+///          - Subscriber slot management: protected by microsal::mutex.
+///
+///          No dynamic allocation. All storage is compile-time static.
+///          Publish cost: O(MaxSubscribers) try_send calls.
+///
+/// @warning Instances must be created after RTOS initialisation — the
+///          constructor calls osal_queue_create() and osal_mutex_create().
+///          Avoid static / global instances unless your platform supports
+///          static-constructor RTOS calls.
+/// @ingroup osal_bus
+#pragma once
+
+#ifndef MICROSAL_BUS_DETAIL_OSAL_SIGNAL_BACKEND_GENERIC_HPP
+#define MICROSAL_BUS_DETAIL_OSAL_SIGNAL_BACKEND_GENERIC_HPP
+
+#include <microsal/bus/detail/osal_bus_backend_generic.hpp>
+#include <microsal/mutex.hpp>
+#include <microsal/types.hpp>
+#include <microsal/error.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace microsal
+{
+// ===========================================================================
+// osal_signal<T, MaxSubscribers, PerSubCapacity, bus_backend_generic>
+// ===========================================================================
+
+/// @brief Generic LCD pub/sub topic specialisation.
+/// @tparam T               Message type (trivially copyable + standard layout).
+/// @tparam MaxSubscribers  Compile-time upper bound on concurrent subscribers.
+/// @tparam PerSubCapacity  Depth of each subscriber's receive queue.
+///
+/// @details Implements the full LCD guarantee:
+///          - Deterministic O(MaxSubscribers) publish.
+///          - No dynamic allocation.
+///          - Optional blocking receive per subscriber.
+///          - Thread-safe subscribe / unsubscribe via microsal::mutex.
+/// @note Operations use a mutex and are not ISR-safe.
+template<queue_element T, std::size_t MaxSubscribers, std::size_t PerSubCapacity>
+    requires(MaxSubscribers > 0U && PerSubCapacity > 0U)
+class osal_signal<T, MaxSubscribers, PerSubCapacity, bus_backend_generic>
+{
+public:
+    using value_type = T;
+
+    /// @brief Reports whether the topic mutex and every subscriber queue initialized.
+    /// @return @c true when the topic is ready for operations.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        if (!mutex_.valid())
+        {
+            return false;
+        }
+        for (const auto& slot : slots_)
+        {
+            if (!slot.queue_.valid())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---- subscribe / unsubscribe -------------------------------------------
+
+    /// @brief Registers a new subscriber and returns its ID.
+    /// @param[out] out_id  Receives the allocated subscriber ID, or the invalid sentinel on failure.
+    /// @return @c true if a free slot was available; @c false when invalid, at capacity,
+    ///         or no usable subscriber ID can be formed.
+    /// @blocking Never (mutex-locked, O(MaxSubscribers) scan).
+    [[nodiscard]] bool subscribe(subscriber_id& out_id) noexcept
+    {
+        if (!valid())
+        {
+            out_id = invalid_subscriber_id;
+            return false;
+        }
+        scoped_lock lk{mutex_};
+        for (std::size_t i = 0U; i < MaxSubscribers; ++i)
+        {
+            if (!slots_[i].in_use_)
+            {
+                slots_[i].queue_.purge();
+                const subscriber_id new_id = ensure_subscriber_id_(i);
+                if (new_id == invalid_subscriber_id)
+                {
+                    out_id = invalid_subscriber_id;
+                    return false;
+                }
+                slots_[i].in_use_ = true;
+                ++subscriber_count_;
+                out_id = new_id;
+                return true;
+            }
+        }
+        out_id = invalid_subscriber_id;
+        return false;
+    }
+
+    /// @brief Removes a subscriber by ID.
+    /// @param[in]  id  Subscriber ID obtained from subscribe() on this topic.
+    /// @return @c true if removed; @c false if invalid or a receive is still in progress.
+    [[nodiscard]] bool unsubscribe(subscriber_id id) noexcept
+    {
+        if (!valid())
+        {
+            return false;
+        }
+        scoped_lock       lk{mutex_};
+        const std::size_t slot_index = slot_index_from_id_(id);
+        if (slot_index >= MaxSubscribers || !subscriber_id_matches_slot_(id, slot_index))
+        {
+            return false;
+        }
+        if (slots_[slot_index].receivers_ != 0U)
+        {
+            return false;
+        }
+        slots_[slot_index].in_use_ = false;
+        advance_subscriber_generation_(slot_index);
+        --subscriber_count_;
+        return true;
+    }
+
+    // ---- publish -----------------------------------------------------------
+
+    /// @brief Fans the message out to all active subscriber queues.
+    /// @details Queue sends are non-blocking; acquiring the topic mutex may wait.
+    /// @param[in] msg  Message to broadcast (copied into each subscriber queue).
+    /// @return @c true if at least one subscriber received the message.
+    /// @blocking May wait for the topic mutex; queue sends never wait.
+    /// @complexity O(MaxSubscribers).
+    [[nodiscard]] bool publish(const T& msg) noexcept
+    {
+        if (!valid())
+        {
+            return false;
+        }
+        scoped_lock lk{mutex_};
+        bool        any = false;
+        for (auto& slot : slots_)
+        {
+            if (slot.in_use_)
+            {
+                any |= slot.queue_.try_send(msg);
+            }
+        }
+        return any;
+    }
+
+    // ---- receive -----------------------------------------------------------
+
+    /// @brief Non-blocking receive for a specific subscriber.
+    /// @param[in]  id   Subscriber ID obtained from subscribe() on this topic.
+    /// @param[out] out  Receives the dequeued message on success.
+    /// @return @c true if a message was available.
+    /// @blocking Never.
+    [[nodiscard]] bool try_receive(subscriber_id id, T& out) noexcept
+    {
+        if (!valid())
+        {
+            return false;
+        }
+        scoped_lock       lk{mutex_};
+        const std::size_t slot_index = slot_index_from_id_(id);
+        if (slot_index >= MaxSubscribers || !subscriber_id_matches_slot_(id, slot_index))
+        {
+            return false;
+        }
+        return slots_[slot_index].queue_.try_receive(out);
+    }
+
+    /// @brief Blocking receive with optional timeout.
+    /// @param[in]  id       Subscriber ID obtained from subscribe() on this topic.
+    /// @param[out] out      Receives the dequeued message on success.
+    /// @param[in]  timeout  Maximum wait in ticks; use WAIT_FOREVER to block indefinitely.
+    /// @return @c true if a message was received within the timeout.
+    /// @blocking May wait for the topic mutex, then up to @p timeout for the message.
+    [[nodiscard]] bool receive(subscriber_id id, T& out, tick_t timeout = WAIT_FOREVER) noexcept
+    {
+        if (!valid())
+        {
+            return false;
+        }
+        const std::size_t slot_index = slot_index_from_id_(id);
+        {
+            scoped_lock lk{mutex_};
+            if (slot_index >= MaxSubscribers || !subscriber_id_matches_slot_(id, slot_index))
+            {
+                return false;
+            }
+            ++slots_[slot_index].receivers_;
+        }
+        const bool received = slots_[slot_index].queue_.receive(out, timeout);
+        {
+            scoped_lock lk{mutex_};
+            --slots_[slot_index].receivers_;
+        }
+        return received;
+    }
+
+    // ---- query -------------------------------------------------------------
+
+    /// @brief Returns the current number of active subscribers.
+    /// @return Active subscriber count, or zero when the topic is invalid.
+    [[nodiscard]] std::size_t subscriber_count() const noexcept
+    {
+        if (!valid())
+        {
+            return 0U;
+        }
+        scoped_lock lk{mutex_};
+        return subscriber_count_;
+    }
+
+    /// @brief Returns the compile-time maximum subscriber count.
+    /// @return The value of @c MaxSubscribers.
+    static constexpr std::size_t max_subscribers() noexcept { return MaxSubscribers; }
+
+    /// @brief Returns the compile-time per-subscriber queue capacity.
+    /// @return The value of @c PerSubCapacity.
+    static constexpr std::size_t per_subscriber_capacity() noexcept { return PerSubCapacity; }
+
+private:
+    // ---- subscriber slot ---------------------------------------------------
+
+    using subscriber_generation_t = subscriber_id;
+
+    static constexpr subscriber_id           subscriber_id_span_ = static_cast<subscriber_id>(MaxSubscribers);
+    static constexpr subscriber_generation_t subscriber_generation_modulus_ =
+        invalid_subscriber_id / subscriber_id_span_;
+
+    static_assert(subscriber_generation_modulus_ > 0U,
+                  "subscriber_id does not provide enough distinct values for this MaxSubscribers");
+
+    struct subscriber_slot
+    {
+        subscriber_generation_t                          generation_{0U};
+        bool                                             in_use_{false};
+        std::size_t                                      receivers_{0U};
+        osal_bus<T, PerSubCapacity, bus_backend_generic> queue_{};
+    };
+
+    /// @brief Derives this instance's identifier salt so IDs are scoped to a topic object.
+    [[nodiscard]] subscriber_id subscriber_cookie_() const noexcept
+    {
+        constexpr auto mix = static_cast<subscriber_id>(0x9E3779B97F4A7C15ULL);
+        return static_cast<subscriber_id>(reinterpret_cast<std::uintptr_t>(this)) ^ mix;
+    }
+
+    [[nodiscard]] static constexpr subscriber_id pack_subscriber_id_(std::size_t             slot_index,
+                                                                     subscriber_generation_t generation) noexcept
+    {
+        return generation * subscriber_id_span_ + static_cast<subscriber_id>(slot_index) + 1U;
+    }
+
+    /// @brief Combines the per-instance salt, slot index, and generation into an opaque ID.
+    [[nodiscard]] subscriber_id encode_subscriber_id_(std::size_t             slot_index,
+                                                      subscriber_generation_t generation) const noexcept
+    {
+        return subscriber_cookie_() ^ pack_subscriber_id_(slot_index, generation);
+    }
+
+    [[nodiscard]] static constexpr subscriber_id unpack_subscriber_counter_(subscriber_id packed_id) noexcept
+    {
+        return packed_id - 1U;
+    }
+
+    [[nodiscard]] static constexpr std::size_t slot_index_from_packed_subscriber_id_(subscriber_id packed_id) noexcept
+    {
+        return static_cast<std::size_t>(unpack_subscriber_counter_(packed_id) % subscriber_id_span_);
+    }
+
+    [[nodiscard]] static constexpr subscriber_generation_t
+    generation_from_packed_subscriber_id_(subscriber_id packed_id) noexcept
+    {
+        return unpack_subscriber_counter_(packed_id) / subscriber_id_span_;
+    }
+
+    /// @brief Validates the ID encoding and extracts a candidate slot index.
+    /// @return @c MaxSubscribers when @p id cannot encode a valid slot.
+    [[nodiscard]] std::size_t slot_index_from_id_(subscriber_id id) const noexcept
+    {
+        if (id == invalid_subscriber_id)
+        {
+            return MaxSubscribers;
+        }
+
+        const subscriber_id packed_id = id ^ subscriber_cookie_();
+        if (packed_id == 0U || packed_id > (subscriber_generation_modulus_ * subscriber_id_span_))
+        {
+            return MaxSubscribers;
+        }
+
+        return slot_index_from_packed_subscriber_id_(packed_id);
+    }
+
+    /// @brief Checks whether an ID identifies the active generation in a slot.
+    [[nodiscard]] bool subscriber_id_matches_slot_(subscriber_id id, std::size_t slot_index) const noexcept
+    {
+        if (slot_index >= MaxSubscribers || !slots_[slot_index].in_use_ || id == invalid_subscriber_id)
+        {
+            return false;
+        }
+
+        const subscriber_id packed_id = id ^ subscriber_cookie_();
+        if (packed_id == 0U || packed_id > (subscriber_generation_modulus_ * subscriber_id_span_))
+        {
+            return false;
+        }
+
+        return slot_index_from_packed_subscriber_id_(packed_id) == slot_index &&
+               generation_from_packed_subscriber_id_(packed_id) == slots_[slot_index].generation_;
+    }
+
+    /// @brief Advances a slot generation so IDs from an earlier registration are rejected.
+    void advance_subscriber_generation_(std::size_t slot_index) noexcept
+    {
+        auto& generation = slots_[slot_index].generation_;
+        generation       = (generation + 1U) % subscriber_generation_modulus_;
+        if (encode_subscriber_id_(slot_index, generation) == invalid_subscriber_id)
+        {
+            generation = (generation + 1U) % subscriber_generation_modulus_;
+        }
+    }
+
+    /// @brief Produces a non-sentinel identifier for a slot's current generation.
+    [[nodiscard]] subscriber_id ensure_subscriber_id_(std::size_t slot_index) noexcept
+    {
+        subscriber_id id = encode_subscriber_id_(slot_index, slots_[slot_index].generation_);
+        if (id == invalid_subscriber_id)
+        {
+            advance_subscriber_generation_(slot_index);
+            id = encode_subscriber_id_(slot_index, slots_[slot_index].generation_);
+        }
+        return id;
+    }
+
+    // ---- RAII mutex guard (private helper) ---------------------------------
+
+    using scoped_lock = mutex::lock_guard;
+
+    // ---- data --------------------------------------------------------------
+
+    std::array<subscriber_slot, MaxSubscribers> slots_{};
+    mutable mutex                               mutex_;
+    std::size_t                                 subscriber_count_{0U};
+};
+
+}  // namespace microsal
+
+#endif  // MICROSAL_BUS_DETAIL_OSAL_SIGNAL_BACKEND_GENERIC_HPP

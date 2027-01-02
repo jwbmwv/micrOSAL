@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 James Baldwin
+# SPDX-License-Identifier: Apache-2.0
+
+name: microsal
+build:
+  cmake: .
+  kconfig: Kconfig

@@ -1,0 +1,822 @@
+# SPDX-FileCopyrightText: 2026 James Baldwin
+# SPDX-License-Identifier: Apache-2.0
+
+# CI workflow for MicrOSAL
+# Runs on every push and PR.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # -------------------------------------------------------------------
+  # Formatting gate
+  # -------------------------------------------------------------------
+  format-check:
+    name: clang-format check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+      - name: Check formatting
+        run: CLANG_FORMAT=clang-format-18 ./scripts/format.sh --check
+
+  bus-test:
+    name: Optional Bus add-on tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+      - name: Configure hosted Bus test slice
+        run: |
+          cmake -B build-bus \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON
+      - name: Build Bus tests
+        run: >-
+          cmake --build build-bus --parallel --target
+          test_osal_signal_lcd
+          test_osal_signal_premium
+          test_osal_signal_backends
+      - name: Run Bus tests
+        run: >-
+          ctest --test-dir build-bus --output-on-failure --timeout 60
+          -R '^test_osal_signal_(lcd|premium|backends)$'
+
+  portability-contracts:
+    name: Public header and configuration baselines
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+      - name: Install Clang and ARM cross compiler
+        run: sudo apt-get update && sudo apt-get install -y clang-18 gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Check public headers
+        run: CLANGXX=clang++-18 CC=clang-18 ./scripts/check_public_headers.sh
+      - name: Check backend conditionals
+        run: ./scripts/check_no_backend_ifdefs.sh
+      - name: Check shared synchronization results
+        run: python3 scripts/check_emulated_sync.py
+      - name: Check generated capability matrix
+        run: python3 scripts/capability_matrix.py --check --compiler c++
+      - name: Check generated configuration reference
+        run: python3 scripts/configuration_docs.py --check
+      - name: Verify embedded portability baselines
+        run: CLANGXX=clang++-18 ./scripts/check_portability_baseline.sh
+
+  # -------------------------------------------------------------------
+  # Build + test matrix (hosted backends)
+  # -------------------------------------------------------------------
+  build-test:
+    name: "Build & Test (${{ matrix.backend }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Bare-metal uses the hosted self-tick/context helper when tests are
+        # enabled, so the doctest suite is self-driving on the CI host while
+        # production bare-metal builds still depend on the target tick ISR.
+        include:
+          - backend: LINUX
+            run_tests: true
+          - backend: POSIX
+            run_tests: true
+          - backend: RTEMS
+            run_tests: true
+          - backend: INTEGRITY
+            run_tests: true
+          - backend: BAREMETAL
+            run_tests: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+
+      - name: Configure
+        run: |
+          cmake --preset host-debug \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+            -DOSAL_BACKEND=${{ matrix.backend }} \
+            -DOSAL_DIAGNOSTICS=ON
+
+      - name: Build
+        run: cmake --build --preset host-debug --parallel 2
+
+      - name: Test
+        if: matrix.run_tests
+        run: ctest --preset host-debug
+
+  stress-test:
+    name: "Linux resource stress"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Configure
+        run: |
+          cmake -B build-stress \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON \
+            -DMICROSAL_BUILD_STRESS_TESTS=ON
+
+      - name: Build stress test
+        run: cmake --build build-stress --parallel --target test_resource_stress
+
+      - name: Run stress test
+        run: ctest --test-dir build-stress --output-on-failure -L stress --timeout 60
+
+  performance:
+    name: Linux benchmark integrity and timing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+      - name: Build optimized probes
+        run: |
+          cmake -B build-perf -DOSAL_BACKEND=LINUX -DMICROSAL_BUILD_BENCHMARKS=ON -DMICROSAL_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-perf --parallel 2 --target microsal_contention microsal_lifecycle
+      - name: Record medians on the shared runner
+        run: python3 scripts/performance_report.py build-perf/benchmarks --runs 5 --output performance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-performance
+          path: performance.json
+
+  cxx23-test:
+    name: "Build & Test (C++23 expected APIs)"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Configure
+        run: |
+          cmake -B build-cxx23 \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_STANDARD=23 \
+            -DOSAL_REQUIRE_STD_EXPECTED=ON \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build-cxx23 -j $(nproc)
+
+      - name: Test C++23 configuration
+        run: ctest --test-dir build-cxx23 --output-on-failure --timeout 120
+
+  diagnostics-off-test:
+    name: "Build & Test (default diagnostics off)"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+      - name: Configure
+        run: |
+          cmake -B build-diagnostics-off \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build-diagnostics-off -j $(nproc)
+      - name: Test
+        run: ctest --test-dir build-diagnostics-off --output-on-failure --timeout 120
+
+  cxx26-test:
+    name: "Build & Test (C++26, advisory)"
+    runs-on: ubuntu-24.04
+    container: gcc:16
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: apt-get update && apt-get install -y --no-install-recommends cmake git
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Require native C++26 bounded-container support
+        run: |
+          c++ -std=c++26 -x c++ -fsyntax-only - <<'EOF'
+          #include <version>
+          #if !defined(__cpp_lib_inplace_vector) || __cpp_lib_inplace_vector < 202406L
+          #error "C++26 advisory validation requires native std::inplace_vector"
+          #endif
+          EOF
+
+      - name: Configure
+        run: |
+          cmake -B build-cxx26 \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_STANDARD=26 \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build-cxx26 -j $(nproc)
+
+      - name: Test C++26 configuration
+        run: ctest --test-dir build-cxx26 --output-on-failure --timeout 120
+
+  # -------------------------------------------------------------------
+  # Static analysis (clang-tidy on Linux backend)
+  # -------------------------------------------------------------------
+  clang-tidy:
+    name: clang-tidy core
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install clang-tidy
+        run: sudo apt-get update && sudo apt-get install -y clang-tidy
+
+      - name: Configure (for compile_commands.json)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DOSAL_BACKEND=LINUX
+
+      - name: Build (needed for headers)
+        run: cmake --build build -j $(nproc)
+
+      - name: Run clang-tidy
+        run: TIDY_JOBS=$(nproc) CLANG_TIDY=clang-tidy BUILD_DIR=build ./scripts/tidy.sh --warnings-as-errors='*'
+
+  clang-tidy-tests:
+    name: clang-tidy tests/examples
+    runs-on: ubuntu-24.04
+    needs: build-test
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install clang-tidy
+        run: sudo apt-get update && sudo apt-get install -y clang-tidy
+
+      - name: Configure (for compile_commands.json)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON \
+            -DMICROSAL_BUILD_EXAMPLES=ON
+
+      - name: Build (needed for headers)
+        run: cmake --build build -j $(nproc)
+
+      - name: Run clang-tidy on tests and examples
+        run: |
+          TIDY_INCLUDE_REGEX='.*/(tests|examples)/.*[.](cpp|c)$' \
+          TIDY_JOBS=$(nproc) \
+          CLANG_TIDY=clang-tidy \
+          BUILD_DIR=build \
+          ./scripts/tidy.sh --warnings-as-errors='*'
+
+  # -------------------------------------------------------------------
+  # Sanitiser run (ASan + UBSan on LINUX backend)
+  # -------------------------------------------------------------------
+  thread-sanitizer:
+    name: "Clang ThreadSanitizer lifecycle and contention"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build-tsan -DOSAL_BACKEND=LINUX -DMICROSAL_BUILD_TESTS=ON -DMICROSAL_BUILD_STRESS_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" -DCMAKE_C_FLAGS="-fsanitize=thread"
+      - name: Build and test
+        run: |
+          cmake --build build-tsan -j2 --target test_resource_stress test_queue test_backend_conformance test_emulation_concurrency test_work_queue test_checked_lifecycle test_native_faults test_timer test_thread
+          ctest --test-dir build-tsan --output-on-failure --timeout 120 -R '^test_(resource_stress|queue|backend_conformance|emulation_concurrency|work_queue|checked_lifecycle|native_faults|timer|thread)$'
+
+  sanitizers:
+    name: "ASan + UBSan + alignment"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined,alignment -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined,alignment -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined,alignment" \
+            -DOSAL_BACKEND=LINUX \
+            -DMICROSAL_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build -j $(nproc)
+
+      - name: Test under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure --timeout 120
+
+  # -------------------------------------------------------------------
+  # Backends whose integration environments are not available on the
+  # Ubuntu runners are intentionally documented rather than built here.
+  # PX5, VxWorks, Micrium, ChibiOS, embOS, CMSIS-RTOS v1/v2,
+  # and QNX currently need external SDKs, BSPs, simulators, or host
+  # environments that are not provisioned on GitHub-hosted runners.
+  # -------------------------------------------------------------------
+  threadx-test:
+    name: "ThreadX v6.4.2 ${{ matrix.profile }}"
+    strategy:
+      matrix:
+        include:
+          - profile: default
+            flags: ""
+          - profile: reduced
+            flags: "-DOSAL_TX_MAX_QUEUE_WORDS=64"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Configure pinned SDK and adapter tests
+        run: |
+          cmake -S tests/threadx -B build-threadx -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build-threadx -j $(nproc)
+
+      - name: Test
+        run: ctest --test-dir build-threadx --output-on-failure --timeout 30
+
+  freertos-test:
+    name: "FreeRTOS v11 (${{ matrix.allocation }} allocation, POSIX sim)"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - allocation: static
+            dynamic_alloc: "OFF"
+          - allocation: dynamic
+            dynamic_alloc: "ON"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+
+      - name: Configure
+        # FreeRTOS-Kernel v11 and doctest are fetched automatically by
+        # tests/freertos/CMakeLists.txt via FetchContent.
+        run: |
+          cmake -B build-freertos tests/freertos \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DOSAL_FREERTOS_TEST_DYNAMIC_ALLOC=${{ matrix.dynamic_alloc }}
+
+      - name: Build
+        run: cmake --build build-freertos -j $(nproc)
+
+      - name: Test
+        # Timeout generous to allow FreeRTOS scheduler start + all tests
+        run: ctest --test-dir build-freertos --output-on-failure --timeout 120
+
+  freertos-test-32bit-ticks:
+    # The Linux POSIX port's TickType_t is 64-bit; -m32 makes it 32-bit so the
+    # suite crosses a real kernel tick wrap (see configINITIAL_TICK_COUNT).
+    name: "FreeRTOS v11 (32-bit ticks, POSIX sim)"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake g++-multilib
+
+      - name: Configure
+        run: |
+          cmake -B build-freertos-m32 tests/freertos \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32
+
+      - name: Build
+        run: cmake --build build-freertos-m32 -j $(nproc)
+
+      - name: Test
+        run: ctest --test-dir build-freertos-m32 --output-on-failure --timeout 120
+
+  freertos-arm-static:
+    name: "FreeRTOS v11 static Cortex-M4F cross-build"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-microutil
+
+      - name: Install ARM cross compiler
+        run: sudo apt-get update && sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Check bare-metal Cortex-M4 code and RAM budgets
+        run: bash scripts/measure_backend_size.sh --check
+      - name: Link Cortex-M4 workload with and without LTO
+        run: bash scripts/measure_linked_size.sh --check
+
+      - name: Configure static Cortex-M4F build
+        run: |
+          cmake -S tests/freertos/arm_target -B build-freertos-arm \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/tests/freertos/arm_target/toolchain.cmake"
+
+      - name: Build MicrOSAL and FreeRTOS kernel
+        run: cmake --build build-freertos-arm --parallel --target microsal freertos_kernel
+
+  # -------------------------------------------------------------------
+  # Apache NuttX (latest main) — sim/nsh on x86_64 Linux
+  # -------------------------------------------------------------------
+  nuttx-test:
+    name: "NuttX sim test (latest main)"
+    runs-on: ubuntu-24.04
+    needs: build-test
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: microsal
+      - uses: ./microsal/.github/actions/setup-microutil
+
+      - name: Install NuttX build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison flex gettext texinfo \
+            libncurses5-dev libncursesw5-dev \
+            xxd u-boot-tools gperf genromfs \
+            build-essential cmake ninja-build \
+            python3 python3-pip
+          pip3 install pyelftools kconfiglib
+
+      - name: Clone NuttX and apps (latest main)
+        run: |
+          git clone --depth 1 https://github.com/apache/nuttx.git nuttx
+          git clone --depth 1 https://github.com/apache/nuttx-apps.git nuttx-apps
+
+      - name: Download doctest header
+        run: |
+          mkdir -p microsal/tests/nuttx/vendor/doctest/doctest
+          wget -q \
+            https://github.com/doctest/doctest/releases/download/v2.4.11/doctest.h \
+            -O microsal/tests/nuttx/vendor/doctest/doctest/doctest.h
+
+      - name: Install MicrOSAL test app into nuttx-apps
+        run: |
+          # Symlink our test directory into the NuttX apps tree
+          ln -s "$(pwd)/microsal/tests/nuttx" \
+                nuttx-apps/testing/microsal_test
+
+      - name: Configure NuttX sim/nsh with MicrOSAL test enabled
+        run: |
+          cd nuttx
+          cmake -B build \
+            -DBOARD_CONFIG=sim/nsh \
+            -DNUTTX_APPS_DIR="$(pwd)/../nuttx-apps" \
+            -DMICROSAL_INCLUDE_DIR="$(pwd)/../microsal/include" \
+            -G Ninja
+          # Append Kconfig overrides
+          cat >> build/.config <<'EOF'
+          CONFIG_TESTING_MICROSAL_TEST=y
+          CONFIG_TESTING_MICROSAL_TEST_STACKSIZE=65536
+          CONFIG_TESTING_MICROSAL_TEST_PRIORITY=100
+          CONFIG_SCHED_LPWORK=y
+          CONFIG_CPP=y
+          CONFIG_HAVE_CXX=y
+          CONFIG_LIBCXXTOOLCHAIN=y
+          CONFIG_LIBSUPCXX_TOOLCHAIN=y
+          CONFIG_CXX_STANDARD="gnu++20"
+          EOF
+          cmake build   # re-run to apply updated .config
+
+      - name: Build NuttX + MicrOSAL test
+        run: ninja -C nuttx/build -j $(nproc)
+
+      - name: Run NuttX sim and execute test
+        run: |
+          # Pipe "microsal_test\nexit\n" into the NuttX shell.
+          # Capture output and detect doctest pass/fail.
+          printf "microsal_test\nexit\n" | timeout 120 ./nuttx/build/nuttx \
+            2>&1 | tr -d '\r' | tee nuttx_test_output.txt || true
+          echo "--- NuttX test output ---"
+          cat nuttx_test_output.txt
+          # The custom NuttX printf-based framework prints:
+          #   [microsal_test] N/N passed              <- all green (ends here)
+          #   [microsal_test] N/M passed  *** K FAILED ***  <- failures present
+          # NuttX UART uses \r\n; tr -d '\r' above normalises to \n so that
+          # the $ anchor matches the true end of line.
+          if grep -qE "\[microsal_test\] [0-9]+/[0-9]+ passed$" \
+                  nuttx_test_output.txt; then
+            echo "NuttX MicrOSAL tests PASSED"
+          else
+            echo "::error::NuttX MicrOSAL tests FAILED or produced no output"
+            exit 1
+          fi
+
+  # -------------------------------------------------------------------
+  # Zephyr backend tests
+  #   • native_sim  — fast Linux process, no emulator              (v3.7 LTS + v4.5)
+  #   • nrf52840dk  — real ARM Cortex-M4F via Renode simulation    (v3.7 LTS + v4.5)
+  #
+  # Rationale for Renode over QEMU:
+  #   Renode simulates the full SoC peripheral model (UART, clock, GPIO,
+  #   timers) rather than just the CPU core.  This surfaces hardware-timing
+  #   bugs that native_sim or bare QEMU miss.  The nRF52840 platform
+  #   description is well-maintained in both Renode and Zephyr and requires
+  #   no additional hardware.  QEMU qemu_cortex_m3 entries are replaced
+  #   because Renode provides an equal or better fidelity/CI speed ratio.
+  # -------------------------------------------------------------------
+  zephyr-test:
+    name: "Zephyr validation (${{ matrix.zephyr_version }} / ${{ matrix.board }} / ${{ matrix.runner }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---- native_sim (Linux process, x86-64) ---------------------------
+          - zephyr_version: "v3.7.0"
+            zephyr_sdk_version: "0.16.8"
+            board: native_sim
+            runner: native
+            renode_version: ""
+          # Exercise the kernel that drops mutex ownership on condition expiry.
+          - zephyr_version: "v4.4.0"
+            zephyr_sdk_version: "1.0.1"
+            board: native_sim
+            runner: native
+            renode_version: ""
+          - zephyr_version: "v4.5.1"
+            zephyr_sdk_version: "1.0.1"
+            board: native_sim
+            runner: native
+            renode_version: ""
+          # ---- x86_64 SMP via QEMU (2 virtual CPUs) -------------------------
+          - zephyr_version: "v4.5.1"
+            zephyr_sdk_version: "1.0.1"
+            board: qemu_x86_64
+            runner: qemu
+            renode_version: ""
+
+          # ---- nRF52840-DK via Renode (Cortex-M4F SoC model) ----------------
+          - zephyr_version: "v3.7.0"
+            zephyr_sdk_version: "0.16.8"
+            board: nrf52840dk/nrf52840
+            runner: renode
+            renode_version: "1.16.1"
+          - zephyr_version: "v4.5.1"
+            zephyr_sdk_version: "1.0.1"
+            board: nrf52840dk/nrf52840
+            runner: renode
+            renode_version: "1.16.1"
+
+          # ---- Cortex-M0+ compile/link contract (no simulator available) ---
+          - zephyr_version: "v4.5.1"
+            zephyr_sdk_version: "1.0.1"
+            board: nucleo_l073rz
+            runner: build-only
+            renode_version: ""
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: modules/lib/microsal
+      - uses: ./modules/lib/microsal/.github/actions/setup-microutil
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git cmake ninja-build gperf \
+            ccache dfu-util device-tree-compiler wget \
+            python3-dev python3-pip python3-setuptools python3-tk \
+            python3-wheel python3-venv xz-utils file \
+            make gcc gcc-multilib g++-multilib libsdl2-dev libmagic1 \
+            qemu-system-x86
+
+      - name: Install west and Zephyr Python dependencies
+        run: pip3 install west
+
+      - name: Initialize Zephyr workspace
+        run: |
+          west init -m https://github.com/zephyrproject-rtos/zephyr \
+               --mr ${{ matrix.zephyr_version }} zephyrproject
+          cd zephyrproject
+          west update --narrow -o=--depth=1
+          pip3 install -r zephyr/scripts/requirements.txt
+
+      - name: Install Zephyr SDK
+        run: |
+          cd zephyrproject
+          wget -q "https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${{ matrix.zephyr_sdk_version }}/zephyr-sdk-${{ matrix.zephyr_sdk_version }}_linux-x86_64_minimal.tar.xz"
+          tar xf "zephyr-sdk-${{ matrix.zephyr_sdk_version }}_linux-x86_64_minimal.tar.xz"
+          cd "zephyr-sdk-${{ matrix.zephyr_sdk_version }}"
+          ./setup.sh -t arm-zephyr-eabi -t x86_64-zephyr-elf -c
+
+      # Renode portable — only downloaded for Renode matrix entries
+      - name: Install Renode ${{ matrix.renode_version }}
+        if: matrix.runner == 'renode'
+        run: |
+          wget -q "https://github.com/renode/renode/releases/download/v${{ matrix.renode_version }}/renode-${{ matrix.renode_version }}.linux-portable.tar.gz"
+          tar xf "renode-${{ matrix.renode_version }}.linux-portable.tar.gz"
+          echo "$PWD/renode_${{ matrix.renode_version }}_portable" >> "$GITHUB_PATH"
+          # Robot Framework is required by Zephyr's twister Renode runner
+          pip3 install robotframework
+
+      - name: Symlink MicrOSAL into Zephyr modules
+        run: |
+          ln -sfn "${{ github.workspace }}/modules/lib/microsal" \
+                  zephyrproject/modules/lib/microsal
+
+      # ---- native_sim: build + run directly ----------------------------------
+      - name: "Build & run (native_sim)"
+        if: matrix.runner == 'native'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          west build -b ${{ matrix.board }} \
+               modules/lib/microsal/tests/zephyr \
+               -- -DEXTRA_ZEPHYR_MODULES=$(pwd)/modules/lib/microsal
+          timeout 60 ./build/zephyr/zephyr.exe || {
+            echo "::error::Zephyr ztest failed on native_sim"
+            exit 1
+          }
+
+      - name: "Build & run (native_sim clock and priority edge cases)"
+        if: matrix.runner == 'native'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          west build -b native_sim -d build-tick-rate \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
+               -DCONFIG_SYS_CLOCK_TICKS_PER_SEC=32768
+          grep -Fxq "CONFIG_SYS_CLOCK_TICKS_PER_SEC=32768" build-tick-rate/zephyr/.config
+          timeout 60 ./build-tick-rate/zephyr/zephyr.exe
+          west build -b native_sim -d build-priorities \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal" \
+               -DCONFIG_NUM_PREEMPT_PRIORITIES=15
+          grep -Fxq "CONFIG_NUM_PREEMPT_PRIORITIES=15" build-priorities/zephyr/.config
+          timeout 60 ./build-priorities/zephyr/zephyr.exe
+
+      # ---- SMP target (2 virtual CPUs) --------------------------------------
+      - name: "Build & run (QEMU x86_64 SMP)"
+        if: matrix.runner == 'qemu'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          west build -b "${{ matrix.board }}" \
+            modules/lib/microsal/tests/zephyr \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
+
+          # QEMU stays up after ztest finishes. GNU timeout forwards TERM to
+          # the whole west process group and bounds runs with no verdict.
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          timeout --kill-after=5s 180s west build -t run </dev/null >"$log" 2>&1 &
+          pid=$!
+          stopped=false
+          while kill -0 "$pid" 2>/dev/null; do
+            if grep -Eq '^PROJECT EXECUTION (SUCCESSFUL|FAILED)[[:space:]]*$' "$log"; then
+              kill "$pid" 2>/dev/null && stopped=true
+              break
+            fi
+            sleep 1
+          done
+          status=0
+          wait "$pid" || status=$?
+          cat "$log"
+
+          if [[ "$stopped" == false && "$status" -ne 0 ]]; then
+            echo "::error::QEMU SMP exited with status $status"
+            exit "$status"
+          fi
+          if ! grep -qx 'PROJECT EXECUTION SUCCESSFUL[[:space:]]*' "$log" ||
+             grep -qx 'PROJECT EXECUTION FAILED[[:space:]]*' "$log"; then
+            echo "::error::Missing or failed ztest verdict on QEMU SMP"
+            exit 1
+          fi
+
+      # ---- Cortex-M0+ compile/link check ------------------------------------
+      - name: "Build only (Cortex-M0+)"
+        if: matrix.runner == 'build-only'
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          SDK_DIR="zephyr-sdk-${{ matrix.zephyr_sdk_version }}"
+          export ZEPHYR_SDK_INSTALL_DIR="$(pwd)/${SDK_DIR}"
+          west build -b "${{ matrix.board }}" \
+            modules/lib/microsal/tests/zephyr_m0plus \
+            -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
+
+      # ---- Renode boards: build + run directly via Renode -------------------
+      - name: "Build & run via Renode (${{ matrix.board }})"
+        id: renode_run
+        if: matrix.runner == 'renode'
+        run: |
+          # Artifact names cannot contain '/', which board qualifiers use.
+          BOARD="${{ matrix.board }}"
+          echo "board_slug=${BOARD//\//_}" >> "${GITHUB_OUTPUT}"
+
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+
+          # Build the firmware
+          west build -b "$BOARD" \
+               modules/lib/microsal/tests/zephyr \
+               -- -DEXTRA_ZEPHYR_MODULES="$(pwd)/modules/lib/microsal"
+
+          ELF="$(pwd)/build/zephyr/zephyr.elf"
+          SIZE_TOOL="${ZEPHYR_SDK_INSTALL_DIR}/arm-zephyr-eabi/bin/arm-zephyr-eabi-size"
+          "${SIZE_TOOL}" -A "${ELF}" | tee zephyr_image_size.txt
+          UART_LOG="/tmp/microsal_uart.log"
+          rm -f "${UART_LOG}"
+
+          # Generate the Renode script from the static template in the repo,
+          # substituting the ELF and log-file paths.  Using sed on a tracked
+          # file avoids YAML-heredoc indentation being written into the .resc.
+          RESC_TEMPLATE="modules/lib/microsal/tests/zephyr/support/nrf52840_headless.resc"
+          sed \
+            -e "s|RENODE_ELF_PLACEHOLDER|${ELF}|g" \
+            -e "s|RENODE_LOG_PLACEHOLDER|${UART_LOG}|g" \
+            "${RESC_TEMPLATE}" > /tmp/microsal_test.resc
+
+          # Run Renode headless; allow up to 180 real seconds before killing it.
+          # "|| true" prevents a non-zero exit from the Renode process itself
+          # (it exits 1 after quit in some versions) from failing the step early.
+          timeout 180 renode --disable-xwt /tmp/microsal_test.resc 2>&1 | tail -10 || true
+
+          # Show captured UART output for debugging
+          echo "=== UART output ==="
+          cat "${UART_LOG}" 2>/dev/null || echo "(no UART output captured)"
+
+          # Summarise and gate on ztest result
+          PASSED_COUNT=$(grep -c "^\s*PASS -" "${UART_LOG}" 2>/dev/null || echo 0)
+          FAILED_COUNT=$(grep -c "^\s*FAIL -" "${UART_LOG}" 2>/dev/null || echo 0)
+          echo "Renode: ${PASSED_COUNT} passed, ${FAILED_COUNT} failed"
+
+          if grep -q "PROJECT EXECUTION SUCCESSFUL" "${UART_LOG}" 2>/dev/null; then
+            echo "Renode run: PASSED"
+          else
+            echo "::error::Renode run did not complete successfully"
+            exit 1
+          fi
+
+      - name: Publish Zephyr image size report
+        if: matrix.runner == 'renode'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zephyr-image-size-${{ matrix.zephyr_version }}-${{ steps.renode_run.outputs.board_slug }}
+          path: zephyrproject/zephyr_image_size.txt
+          if-no-files-found: error
+
+      # twister full-discovery run on native_sim / latest Zephyr only
+      - name: Run twister full sweep (native_sim + latest Zephyr only)
+        if: matrix.runner == 'native' && matrix.zephyr_version == 'v4.5.1'
+        continue-on-error: true
+        run: |
+          cd zephyrproject
+          export ZEPHYR_BASE=$(pwd)/zephyr
+          export ZEPHYR_SDK_INSTALL_DIR=$(pwd)/zephyr-sdk-${{ matrix.zephyr_sdk_version }}
+          $ZEPHYR_BASE/scripts/twister \
+            -T modules/lib/microsal/tests/zephyr \
+            -p native_sim \
+            --inline-logs \
+            -v \
+            --extra-args="EXTRA_ZEPHYR_MODULES=$(pwd)/modules/lib/microsal"

@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 James Baldwin
+# SPDX-License-Identifier: Apache-2.0
+
+name: Documentation
+
+on:
+  push:
+    paths:
+      - 'Doxyfile'
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'AGENTS.md'
+      - 'include/**'
+      - 'docs/**'
+      - 'scripts/README.md'
+      - 'scripts/generate_docs.sh'
+      - '.github/workflows/documentation.yml'
+  pull_request:
+    paths:
+      - 'Doxyfile'
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'AGENTS.md'
+      - 'include/**'
+      - 'docs/**'
+      - 'scripts/README.md'
+      - 'scripts/generate_docs.sh'
+      - '.github/workflows/documentation.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  generate-doxygen:
+    name: Generate Doxygen documentation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Doxygen and Graphviz
+        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
+
+      - name: Generate documentation
+        run: bash scripts/generate_docs.sh
+
+      - name: Upload documentation artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: microsal-doxygen-docs
+          path: |
+            docs/doxygen/html
+            docs/doxygen/doxygen-warnings.log
+          if-no-files-found: warn
+          retention-days: 30

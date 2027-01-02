@@ -1,0 +1,14 @@
+type microsal::error_code size=4 align=4
+type microsal::result size=4 align=4
+type microsal::tick_t size=4 align=4
+type microsal::mutex size=16 align=8
+type microsal::semaphore size=16 align=8
+type microsal::queue<std::uint32_t, 8U> size=48 align=8
+type microsal::thread size=16 align=8
+type microsal::timer size=16 align=8
+type microsal::event_flags size=16 align=8
+type microsal::memory_pool size=24 align=8
+type microsal::notification<4U> size=64 align=8
+type microsal::stop_token size=8 align=8
+type microsal::stop_source size=56 align=8
+type microsal::stop_callback size=40 align=8

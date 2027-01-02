@@ -1,0 +1,33 @@
+version = 1
+
+# Documentation, rendered assets, data and configuration files.
+[[annotations]]
+path = [
+    "**.json",
+    "**.md",
+    "**.pdf",
+    "**.png",
+    "**.puml",
+    "**.svg",
+    ".clang-format",
+    ".clang-tidy",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "NOTICE",
+    "REUSE.toml",
+    "examples/.clang-tidy",
+    "tests/.clang-tidy",
+    "tests/abi/c_abi_x86_64_linux.txt",
+    "tests/abi/cxx_abi_x86_64_linux.txt",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 James Baldwin"
+SPDX-License-Identifier = "Apache-2.0"
+
+# doctest, vendored single-header test framework
+[[annotations]]
+path = "tests/nuttx/vendor/doctest/doctest/doctest.h"
+precedence = "override"
+SPDX-FileCopyrightText = "2016-2023 Viktor Kirilov"
+SPDX-License-Identifier = "MIT"

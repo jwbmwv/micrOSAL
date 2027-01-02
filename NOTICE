@@ -1,0 +1,14 @@
+micrOSAL
+Copyright 2026 James Baldwin
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+AI coding tools assisted with development.
+
+The NuttX tests include doctest under the MIT license. See LICENSES/MIT.txt.
+FreeRTOS-Kernel (MIT), Zephyr and Apache NuttX (Apache-2.0) are external
+test environments or dependencies. FreeRTOS-Kernel is copyright (C) 2021
+Amazon.com, Inc. or its affiliates.
+
+doctest, vendored single-header test framework
+Copyright (c) 2016-2023 Viktor Kirilov
+https://github.com/doctest/doctest
